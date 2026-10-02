@@ -16,8 +16,12 @@ from .._renderers.threejs_lattice import (
 )
 
 
-def _extract_needed_synthdefs(audio_payload):
+def _extract_needed_synthdefs(audio_payload, record=False):
     """SynthDef names an animated payload's page must be sent.
+
+    ``record=True`` adds the per-stem decoders a binaural pass needs
+    (:func:`~klotho.utils.playback.supersonic.engine.needed_stem_decoders`),
+    exactly as ``SuperSonicEngine`` does.
 
     Shape adapter only: an animation payload is either a bare event list
     or a dict carrying ``events`` plus (for a Score) ``meta`` and
@@ -29,7 +33,9 @@ def _extract_needed_synthdefs(audio_payload):
     insert FX and every spatial width def, silently, all the way to
     silence in the browser.
     """
-    from klotho.utils.playback.supersonic.engine import needed_synthdefs
+    from klotho.utils.playback.supersonic.engine import (
+        needed_stem_decoders, needed_synthdefs,
+    )
 
     if not audio_payload:
         return None
@@ -43,6 +49,8 @@ def _extract_needed_synthdefs(audio_payload):
         control_data = (audio_payload.get("controlData")
                         or audio_payload.get("control_data"))
     names = needed_synthdefs(events, meta, control_data)
+    if record:
+        names = set(names) | needed_stem_decoders(meta)
     return names if names else None
 
 
@@ -763,7 +771,9 @@ class AnimatedTimelineSvgFigure:
     """
 
     def __init__(self, svg_data, audio_payload=None, dur=0.5, glow=False,
-                 ring_time=5, loop=False, record=False):
+                 ring_time=5, loop=False, record=False, binaural=False):
+        from klotho.utils.playback.supersonic.engine import spatial_geometry
+
         self.svg_data = svg_data
         self.audio_payload = audio_payload
         self.dur = dur
@@ -771,6 +781,23 @@ class AnimatedTimelineSvgFigure:
         self.ring_time = ring_time
         self.loop = loop
         self.record = bool(record)
+        self.binaural = bool(binaural)
+        payload_meta = (audio_payload or {}).get("meta") \
+            if isinstance(audio_payload, dict) else None
+        self._geometry = spatial_geometry(payload_meta)
+        # The same two refusals SuperSonicEngine makes, for the same reason:
+        # a binaural pass with nothing to decode would fall back to plain
+        # stems in silence.
+        if self.binaural and not self.record:
+            raise ValueError(
+                "binaural=True is a recording option (it decodes the stems "
+                "through the headphone fold); pass record=True as well.")
+        if self.binaural and self._geometry is None:
+            raise ValueError(
+                "binaural=True needs a speaker array with positions, and this "
+                "score has no geometry to fold with. Declare the track with a "
+                "SpeakerArray -- score.track(name, speakers=SpeakerArray."
+                "grid(...)) -- or drop binaural=.")
         self.widget_id = f"klotho_svg_{uuid.uuid4().hex[:8]}"
 
     def to_html(self, **kwargs):
@@ -782,9 +809,13 @@ class AnimatedTimelineSvgFigure:
         payload_meta = (self.audio_payload or {}).get("meta") \
             if isinstance(self.audio_payload, dict) else None
         stems = self.record and bool((payload_meta or {}).get("groups"))
-        controls_html = build_control_bar_html(wid, record=self.record, stems=stems)
+        binaural = (self.binaural if (self.record and self._geometry is not None)
+                    else None)
+        controls_html = build_control_bar_html(wid, record=self.record, stems=stems,
+                                               binaural=binaural)
         scripts_html = build_scripts_html(
-            needed_synthdefs=_extract_needed_synthdefs(self.audio_payload))
+            needed_synthdefs=_extract_needed_synthdefs(self.audio_payload,
+                                                       record=self.record))
         recorder_js = build_recorder_js(self.record)
 
         step_ids_json = _script_json(sd.step_element_ids)

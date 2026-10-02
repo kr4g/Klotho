@@ -1311,8 +1311,13 @@ def _refuse_broken_main_chain(score, spatial) -> None:
         f"first two speakers of the array and no others.")
 
 
-def _build_spatial_meta(score) -> dict:
+def _build_spatial_meta(score, travel=1.0, shadow_ild_db=0.0) -> dict:
     """Build ``meta.spatial``, or ``{}`` when the score has no spatial track.
+
+    *travel* and *shadow_ild_db* go to
+    :meth:`~klotho.thetos.spatial.SpeakerArray.binaural_coefficients` for
+    every array with geometry; a labels-only array has no table to apply
+    them to and ignores them.
 
     Arrays are deduplicated: two tracks declared against the same speakers
     share one entry, so a 24-speaker coefficient table is serialized once.
@@ -1341,7 +1346,8 @@ def _build_spatial_meta(score) -> dict:
         if array_id is None:
             array_id = _array_id(array, labels, arrays)
             by_key[key] = array_id
-            arrays[array_id] = _array_meta(array, labels)
+            arrays[array_id] = _array_meta(array, labels, travel=travel,
+                                           shadow_ild_db=shadow_ild_db)
         track_meta[name] = {"array": array_id, "width": len(labels)}
     _refuse_broken_main_chain(
         score, {name: entry['width'] for name, entry in track_meta.items()})
@@ -1359,13 +1365,20 @@ def _array_id(array, labels, taken) -> str:
     return candidate
 
 
-def _array_meta(array, labels) -> dict:
+def _array_meta(array, labels, travel=1.0, shadow_ild_db=0.0) -> dict:
     """One array's entry in ``meta.spatial.arrays``.
 
     ``positions``/``decoder`` are ``null`` for a labels-only declaration.
     That is the honest answer -- a routing-only array has no geometry --
     and the consumer must treat it as "no binaural fold available", never
     as an array at the origin.
+
+    The decoder entry records the ``travel`` scale and ``shadowIldDb`` cue
+    its ``coefficients`` were computed with, plus ``travelDelays`` -- the
+    unscaled propagation part of each lane's delay, in seconds -- so a
+    consumer holding the table at one scale can re-derive it at another
+    (``delay + (new - travel) * travelDelays[lane]``) without the
+    geometry.  That is how the native player offers the scale.
     """
     entry: dict = {
         "name": (getattr(array, 'name', None) if array is not None else None),
@@ -1385,7 +1398,9 @@ def _array_meta(array, labels) -> dict:
     entry["positions"] = [list(p) for p in array.positions]
     entry["units"] = array.units
     entry["speedOfSound"] = array.speed_of_sound
-    coeffs = array.binaural_coefficients(max_delay=DECODER_MAX_DELAY_S)
+    coeffs = array.binaural_coefficients(max_delay=DECODER_MAX_DELAY_S,
+                                         travel=travel,
+                                         shadow_ild_db=shadow_ild_db)
     entry["decoder"] = {
         "kind": "binaural",
         "listener": list(coeffs.listener),
@@ -1395,12 +1410,20 @@ def _array_meta(array, labels) -> dict:
         "stride": BINAURAL_STRIDE,
         "maxDelay": DECODER_MAX_DELAY_S,
         "coefficients": list(coeffs.flat()),
+        "travel": coeffs.travel,
+        "shadowIldDb": coeffs.shadow_ild_db,
+        "travelDelays": list(coeffs.travel_delays),
     }
     return entry
 
 
-def _build_score_meta(score) -> dict:
-    """Build the SuperSonic ``meta`` dict (tracks + inserts) for a Score."""
+def _build_score_meta(score, travel=1.0, shadow_ild_db=0.0) -> dict:
+    """Build the SuperSonic ``meta`` dict (tracks + inserts) for a Score.
+
+    *travel* and *shadow_ild_db* reach the decoder table of every array
+    with geometry (see :func:`_build_spatial_meta`); a non-spatial score
+    has no table and its meta is byte-identical whatever they are.
+    """
     groups = [name for name in score._tracks if name != "main"]
     inserts: dict[str, list] = {}
     for name, track_data in score._tracks.items():
@@ -1418,7 +1441,8 @@ def _build_score_meta(score) -> dict:
     # non-spatial score's payload must be byte-identical to what it was
     # before this key existed -- an always-present ``"spatial": {}`` would
     # move every payload in the world for no one's benefit.
-    spatial = _build_spatial_meta(score)
+    spatial = _build_spatial_meta(score, travel=travel,
+                                  shadow_ild_db=shadow_ild_db)
     if spatial:
         meta["spatial"] = spatial
     return meta
@@ -1805,7 +1829,8 @@ def _lower_score_event(item, provenance=None):
     return events
 
 
-def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
+def convert_score_to_sc_events(score, start_time=None, travel=1.0,
+                               shadow_ild_db=0.0, **kwargs) -> dict:
     """Lower every item in a Score to a SuperCollider event payload.
 
     The converter iterates items in insertion order, walks each item's
@@ -1832,6 +1857,17 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
         Shift the earliest event to this time.  When None, only
         timelines that begin at a negative time are shifted (so the
         earliest item starts at 0).
+    travel : float or str
+        The binaural decoder's travel scale, ``0..1`` or a
+        :data:`~klotho.thetos.spatial.TRAVEL_PRESETS` name (default
+        ``1.0``): how much of each speaker's propagation delay the
+        headphone fold keeps.  See
+        :meth:`~klotho.thetos.spatial.SpeakerArray.binaural_coefficients`.
+        Ignored by a score with no speaker geometry.
+    shadow_ild_db : float
+        The decoder's shadow level cue in dB, ``<= 0`` (default ``0.0``);
+        :data:`~klotho.thetos.spatial.SHADOW_ILD_DB` is the value judged
+        right on headphones.  Ignored without geometry.
     **kwargs
         Reserved for future engine options; unused today.
 
@@ -1900,7 +1936,8 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
                     target["startTime"] += shift
 
     block_size = getattr(score, "_block_size", _DEFAULT_SCORE_BLOCK_SIZE)
-    meta = _build_score_meta(score)
+    meta = _build_score_meta(score, travel=travel,
+                             shadow_ild_db=shadow_ild_db)
     control_data = _build_score_control_data(control_descriptors, block_size)
 
     return {
@@ -2087,8 +2124,13 @@ def native_player_meta(events, meta, block_size) -> dict:
             "defs": defs}
 
 
-def convert_score_to_sc_animation_events(score) -> dict:
+def convert_score_to_sc_animation_events(score, travel=1.0,
+                                         shadow_ild_db=0.0) -> dict:
     """Score payload with global ``_stepIndex`` metadata for plot(score).
+
+    *travel* and *shadow_ild_db* are the decoder options
+    :func:`convert_score_to_sc_events` takes, so ``plot(score).play(...)``
+    folds exactly as ``play(score, ...)`` does.
 
     Mirrors :func:`convert_score_to_sc_events` (same item walk, same
     negative-time pre-shift, same uid regeneration) but lowers each UC in
@@ -2173,7 +2215,8 @@ def convert_score_to_sc_animation_events(score) -> dict:
 
     return {
         "events": all_events,
-        "meta": _build_score_meta(score),
+        "meta": _build_score_meta(score, travel=travel,
+                                  shadow_ild_db=shadow_ild_db),
         "controlData": serialize_control_data(control_data),
         "sampleAssets": _payload_sample_assets(all_events),
     }

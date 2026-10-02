@@ -1223,6 +1223,8 @@ class Score:
         filepath: str,
         start_time: Optional[float] = None,
         time_scale: float = 1.0,
+        travel=1.0,
+        shadow_ild_db: float = 0.0,
     ) -> None:
         """Serialize the lowered event payload to a JSON file.
 
@@ -1260,6 +1262,15 @@ class Score:
             always pulled up to start at 0 during lowering.
         time_scale : float
             Multiplicative factor for all event / envelope times.
+        travel : float or str
+            The binaural decoder's travel scale written into
+            ``meta.spatial.arrays[*].decoder`` (``0..1`` or a
+            :data:`~klotho.thetos.spatial.TRAVEL_PRESETS` name; default
+            ``1.0``).  The entry also carries ``travelDelays`` so a player
+            can re-scale the table itself.
+        shadow_ild_db : float
+            The decoder's shadow level cue in dB (``<= 0``; default
+            ``0.0``).
         """
         import json
         import os
@@ -1272,7 +1283,9 @@ class Score:
             scale_payload_times,
         )
 
-        payload = convert_score_to_sc_events(self, start_time=start_time)
+        payload = convert_score_to_sc_events(self, start_time=start_time,
+                                             travel=travel,
+                                             shadow_ild_db=shadow_ild_db)
         events = payload["events"]
         meta = payload.get("meta") or {}
         ctrl = payload.get("control_data") or {

@@ -213,6 +213,57 @@ def needed_synthdefs(events, meta=None, control_data=None):
     return names
 
 
+def spatial_geometry(meta):
+    """The decoder table a spatial score's fold would use, or ``None``.
+
+    The same choice ``scheduler_score.js`` makes (``_spatialPlan``): the
+    widest declared track's array, main first among ties, and only when
+    that array carries a ``decoder`` -- a labels-only array has
+    positions ``null`` and no table.  Used to decide whether a binaural
+    recording is possible BEFORE the widget exists, so the refusal is a
+    Python error naming the fix rather than a silent plain-stems pass.
+    """
+    sp = (meta or {}).get("spatial") or {}
+    tracks = sp.get("tracks") or {}
+    arrays = sp.get("arrays") or {}
+    if not tracks:
+        return None
+    widths = {name: entry.get("width") for name, entry in tracks.items()
+              if isinstance(entry.get("width"), int)}
+    if not widths:
+        return None
+    main_width = max(list(widths.values()) + [2])
+    order = list((meta or {}).get("groups") or []) + ["main"]
+    widest = [n for n in order if widths.get(n) == main_width]
+    widest += [n for n in widths if widths[n] == main_width and n not in widest]
+    if not widest:
+        return None
+    chosen = "main" if "main" in widest else widest[0]
+    array_id = tracks[chosen].get("array")
+    entry = arrays.get(array_id) if array_id is not None else None
+    return (entry or {}).get("decoder") or None
+
+
+def needed_stem_decoders(meta):
+    """``__spatialDecodeW`` for every stem a binaural recording decodes.
+
+    One per DISTINCT track width, plus width 2 for every track that
+    declares no array (it sums into lanes 0-1 of main and decodes there).
+    Empty when the score has no geometry: there is nothing to decode
+    with, and the taps stay plain routers.  Main's own fold is already in
+    :func:`needed_spatial_synthdefs`.
+    """
+    if spatial_geometry(meta) is None:
+        return set()
+    tracks = ((meta or {}).get("spatial") or {}).get("tracks") or {}
+    widths = {entry.get("width") for name, entry in tracks.items()
+              if name != "main" and isinstance(entry.get("width"), int)}
+    for name in (meta or {}).get("groups") or []:
+        if name not in tracks:
+            widths.add(2)
+    return {f"__spatialDecode{w}" for w in widths}
+
+
 def _filter_synthdef_assets(all_assets, needed):
     filtered = {}
     for name in needed | _INFRA_SYNTHDEFS:
@@ -278,10 +329,19 @@ class SuperSonicEngine:
         ring time) finishes. Score payloads with registered tracks also
         get a "stems" checkbox that renders every track as a separate
         time-aligned stem (plus the full mix) in one ZIP.
+    binaural : bool, optional
+        The initial state of the widget's "binaural" box, which is
+        offered (with ``record=True``) for any score whose decoder table
+        exists -- a track declared with a ``SpeakerArray``.  Checked, the
+        stems are decoded through the same headphone fold as the mix,
+        one ``__spatialDecodeW`` per track on the shared geometry buffer,
+        so every stem is the whole track as heard and the stems sum to
+        the mix.  ``True`` is refused without ``record=True`` and on a
+        score with no geometry, naming the fix.
     """
 
     def __init__(self, events, meta=None, control_data=None, ring_time=5, loop=False,
-                 record=False):
+                 record=False, binaural=False):
         self.events = convert_numpy_types(events)
         self.meta = convert_numpy_types(meta or {})
         raw_control = control_data or {"buffer": None, "blockSize": 512, "descriptors": []}
@@ -292,6 +352,7 @@ class SuperSonicEngine:
         self.ring_time = ring_time
         self.loop = loop
         self.record = bool(record)
+        self.binaural = bool(binaural)
         self.widget_id = f"klotho_ss_{uuid.uuid4().hex[:8]}"
         from klotho.utils.playback._sc_validate import (
             validate_sc_events, validate_sc_meta, warn_unknown_event_groups,
@@ -302,7 +363,29 @@ class SuperSonicEngine:
         # The only place holding both halves; a misrouted group is otherwise
         # silent all the way to the speakers.
         warn_unknown_event_groups(self.events, self.meta)
+        # Whether the headphone fold can run: the widest array's table.
+        # Decided here, once, so the record bar and the def set agree.
+        self._geometry = spatial_geometry(self.meta)
+        if self.binaural and not self.record:
+            raise ValueError(
+                "binaural=True is a recording option (it decodes the stems "
+                "through the headphone fold); pass record=True as well.")
+        if self.binaural and self._geometry is None:
+            raise ValueError(
+                "binaural=True needs a speaker array with positions, and "
+                "this score "
+                + ("declares labels only" if self.meta.get("spatial")
+                   else "declares no speakers")
+                + ": there is no geometry to fold with. Declare the track "
+                "with a SpeakerArray -- score.track(name, "
+                "speakers=SpeakerArray.grid(...)) -- so the decoder has a "
+                "table, or drop binaural=.")
         self._needed = self._needed_synthdefs() | _INFRA_SYNTHDEFS
+        if self.record:
+            # The per-stem decoders only a binaural pass instantiates. Sent
+            # whenever the box CAN be ticked: it is a widget control, and a
+            # def the page was never given is one scsynth skips in silence.
+            self._needed |= needed_stem_decoders(self.meta)
         self.synthdef_assets = _filter_synthdef_assets(_load_all_synthdef_assets(), self._needed)
         self.sample_assets = self._load_needed_samples()
         # ``spatial`` alone makes this a score: a speaker array declared on
@@ -394,7 +477,10 @@ class SuperSonicEngine:
         score_js = scheduler_score_js() if needs_score_js else ""
 
         stems = self.record and bool(self.meta.get("groups"))
-        bar_html = control_bar_html(wid, record=self.record, stems=stems)
+        binaural = (self.binaural if (self.record and self._geometry is not None)
+                    else None)
+        bar_html = control_bar_html(wid, record=self.record, stems=stems,
+                                    binaural=binaural)
         recorder_js = ""
         if self.record:
             from klotho.utils.playback._helpers import get_recorder_js

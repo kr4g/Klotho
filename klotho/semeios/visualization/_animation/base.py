@@ -16,9 +16,9 @@ def build_session_preamble(include_plotly=False, include_threejs=False):
     return cdn_scripts(include_plotly=include_plotly)
 
 
-def build_control_bar_html(wid, record=False, stems=False):
+def build_control_bar_html(wid, record=False, stems=False, binaural=None):
     from klotho.utils.playback.supersonic._js_fragments import control_bar_html
-    return control_bar_html(wid, record=record, stems=stems)
+    return control_bar_html(wid, record=record, stems=stems, binaural=binaural)
 
 
 def build_recorder_js(record=False):

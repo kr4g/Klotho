@@ -24,7 +24,9 @@
   // marker. tests/test_recording.py drives that in a Node vm, and
   // TestGuardMarkersMoveWithBehaviour fails the suite if this file moves
   // without the number moving.
-  if (typeof globalThis.__klothoPlaybackBridgeV5 !== "undefined") return;
+  // V6 (binaural stems): record() reads options.binaural and passes it to
+  // play() as binauralStems; a cached V5 bridge would ignore the box.
+  if (typeof globalThis.__klothoPlaybackBridgeV6 !== "undefined") return;
 
   function buildBridge(config) {
     var audioPayload = config.audioPayload || null;
@@ -390,6 +392,12 @@
         console.warn("[Klotho] stems: only the first " + capacity + " of "
           + groups.length + " tracks get separate stems.");
       }
+      // Binaural stems: each tap is the track's own headphone-fold decoder
+      // on the shared geometry buffer, so the stems sum to the folded mix.
+      // The scheduler falls back to plain taps (with a warning) when the
+      // score carries no geometry; the widget only offers the box when it
+      // does.
+      var wantBinaural = wantStems && !!options.binaural;
       var channels = wantStems ? 2 + 2 * stemCount : 2;
 
       var session = await recorder.start(_ssSonic, channels, options.maxSeconds);
@@ -411,6 +419,7 @@
         play(evts, {
           loop: false,
           stemTaps: wantStems,
+          binauralStems: wantBinaural,
           onEvent: options.onEvent || null,
           onError: function(m) {
             // The play was refused: there is nothing to capture and no
@@ -551,4 +560,5 @@
   globalThis.__klothoPlaybackBridgeV3 = buildBridge;
   globalThis.__klothoPlaybackBridgeV4 = buildBridge;
   globalThis.__klothoPlaybackBridgeV5 = buildBridge;
+  globalThis.__klothoPlaybackBridgeV6 = buildBridge;
 })();

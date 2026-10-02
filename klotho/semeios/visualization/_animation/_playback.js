@@ -108,6 +108,7 @@ toggleBtn.addEventListener("click", async function() {
 var _recBtn = document.getElementById("__WID___rec");
 if (_recBtn && bridge && typeof bridge.record === "function") {
     var _stemsBox = document.getElementById("__WID___stems");
+    var _binauralBox = document.getElementById("__WID___binaural");
     var _dlEl = document.getElementById("__WID___dl");
     var _recReady = bridge.ensureReady();
     KlothoGateToggle(_recBtn, _recReady);
@@ -143,6 +144,7 @@ if (_recBtn && bridge && typeof bridge.record === "function") {
         onBeforePlay();
         var result = await bridge.record(null, {
             stems: !!(_stemsBox && _stemsBox.checked),
+            binaural: !!(_binauralBox && _binauralBox.checked),
             onEvent: function(stepIdx) { if (playing) onStep(stepIdx); },
             // Fires at piece end; capture continues through the ring-out,
             // but the animation is done.

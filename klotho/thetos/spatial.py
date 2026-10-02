@@ -69,6 +69,26 @@ HEAD_HALF_FT = HEAD_HALF['ft']
 SHADOW_LO_HZ = 1400.0
 SHADOW_HI_HZ = 18000.0
 
+# A level cue tied to the head shadow, in dB at full shadow: the shadowed
+# ear is attenuated by ``SHADOW_ILD_DB * a`` where ``a`` is the same 0..1
+# shadow amount that drives the cutoff above. Pure inverse distance leaves a
+# far speaker with almost no level difference between the ears (0.2 dB at
+# 25 ft), so without this the cutoff carries the whole lateral cue. Off
+# (0.0) by default so no existing coefficient moves; -6 dB is the value
+# judged right on headphones for a 250 x 180 ft array (the sound-check app's
+# decoder uses the same amount), and ``binaural_coefficients(shadow_ild_db=
+# SHADOW_ILD_DB)`` turns it on.
+SHADOW_ILD_DB = -6.0
+
+# Named values for the travel scale (see ``binaural_coefficients``): how much
+# of each speaker's PROPAGATION delay the decoder keeps. 'full' is the venue
+# as built; 'compact' and 'close' shrink the arrival spread while leaving
+# every interaural cue intact. Measured on the 6x4 / 50 x 60 ft array: at
+# 1.0 the far corner arrives 137 ms after the near one and a quick gesture
+# reads as flams and echoes; at 0.03 it arrives 4 ms later and reads as
+# movement. The map is the documentation; any float in 0..1 is accepted.
+TRAVEL_PRESETS = {'full': 1.0, 'compact': 0.10, 'close': 0.03}
+
 # Which way the virtual listener faces. 'north' puts the x axis on
 # left/right, which is the right choice when travel runs along x.
 FACINGS = ('north', 'east')
@@ -172,9 +192,12 @@ __all__ = [
     'NUMBERINGS',
     'SCSYNTH_DEFAULT_MAX_WIRE_BUFS',
     'SHADOW_HI_HZ',
+    'SHADOW_ILD_DB',
     'SHADOW_LO_HZ',
     'SPEED_OF_SOUND',
     'START_CORNERS',
+    'TRAVEL_PRESETS',
+    'resolve_travel',
 ]
 
 
@@ -204,6 +227,43 @@ def _as_float(value, what: str) -> float:
             f"({type(value).__name__}). Positions are floats: see the module "
             "docstring for why speaker geometry is not exact arithmetic."
         ) from None
+
+
+def resolve_travel(value) -> float:
+    """A travel scale as a float in ``0..1``, from a number or a preset name.
+
+    ``'full'``, ``'compact'`` and ``'close'`` are :data:`TRAVEL_PRESETS`;
+    anything else must be a real number from 0 to 1 inclusive.  Above 1
+    is refused rather than allowed as "exaggerated": nothing in the model
+    asks for it, and a scaled delay past the live decoder's delay line
+    SILENCES the lane rather than erroring (see ``spatial_defs``).
+    """
+    if isinstance(value, str):
+        if value in TRAVEL_PRESETS:
+            return TRAVEL_PRESETS[value]
+        raise ValueError(
+            f"travel={value!r} is not a preset; the presets are "
+            f"{', '.join(f'{k!r} ({v})' for k, v in TRAVEL_PRESETS.items())}"
+            f". Pass one of those names or a number from 0 to 1.")
+    if isinstance(value, bool) or value is None:
+        raise TypeError(
+            f"travel must be a number from 0 to 1 or one of the presets "
+            f"{', '.join(repr(k) for k in TRAVEL_PRESETS)}, got {value!r}.")
+    try:
+        s = float(value)
+    except (TypeError, ValueError):
+        raise TypeError(
+            f"travel must be a number from 0 to 1 or one of the presets "
+            f"{', '.join(repr(k) for k in TRAVEL_PRESETS)}, got {value!r} "
+            f"({type(value).__name__}).") from None
+    if not (0.0 <= s <= 1.0):
+        raise ValueError(
+            f"travel={value!r} is outside 0..1. It is the fraction of each "
+            f"speaker's propagation delay the decoder keeps: 1.0 is the "
+            f"venue as built, {TRAVEL_PRESETS['compact']} and "
+            f"{TRAVEL_PRESETS['close']} ('compact', 'close') shrink the "
+            f"arrival spread, 0 keeps only the interaural part.")
+    return s
 
 
 def _coerce_point(value, what: str) -> tuple:
@@ -298,6 +358,18 @@ class BinauralCoefficients:
         Half the interaural distance, in the array's units.
     sample_rate : int or None
         The rate the delays were quantized to, or ``None`` for seconds.
+    travel : float
+        The travel scale the delays were computed at (``1.0`` is the
+        venue as built); see :meth:`SpeakerArray.binaural_coefficients`.
+    shadow_ild_db : float
+        The level cue folded into ``gain_l`` / ``gain_r`` (``0.0`` is
+        none).
+    travel_delays : tuple of float
+        Per speaker, the UNSCALED propagation part of the delay in
+        seconds: ``(d_centre - d_min) / c``.  Always seconds, never
+        samples.  A consumer holding a table at one scale re-derives it
+        at another with ``delay + (new - travel) * travel_delays[lane]``,
+        which is how a player can offer the scale without the geometry.
     """
 
     labels: tuple
@@ -311,6 +383,9 @@ class BinauralCoefficients:
     facing: str
     head_half: float
     sample_rate: Optional[int]
+    travel: float = 1.0
+    shadow_ild_db: float = 0.0
+    travel_delays: tuple = ()
 
     def __len__(self):
         return len(self.labels)
@@ -939,7 +1014,9 @@ class SpeakerArray:
                               facing: str = 'north',
                               head_half: Optional[float] = None,
                               sample_rate: Optional[int] = None,
-                              max_delay: Optional[float] = None
+                              max_delay: Optional[float] = None,
+                              travel=1.0,
+                              shadow_ild_db: float = 0.0
                               ) -> BinauralCoefficients:
         """Per-speaker delay, gain and head-shadow cutoff for two ears.
 
@@ -984,7 +1061,31 @@ class SpeakerArray:
         max_delay : float, optional
             Refuse if any ear delay exceeds this many seconds.  Pass
             :data:`DECODER_MAX_DELAY_S` for the live decoder's delay line;
-            the offline fold has no limit and passes nothing.
+            the offline fold has no limit and passes nothing.  Checked
+            AFTER *travel* is applied, so a scale that brings a far
+            listener inside the line is accepted.
+        travel : float or str, optional
+            How much of each speaker's PROPAGATION delay to keep, ``0..1``
+            (default ``1.0``), or a :data:`TRAVEL_PRESETS` name.  Each ear
+            delay is split into a base (the nearest speaker's distance to
+            the head centre), a travel part (how much further this
+            speaker's centre distance is than that) and an interaural
+            residual (this ear's distance minus the centre distance);
+            only the travel part is scaled, so the ITD and every other
+            interaural cue are identical at every scale, while the spread
+            of arrivals ACROSS speakers shrinks.  In a 250 x 180 ft venue
+            the full spread is 137 ms and a quick gesture renders as flams
+            and echoes on headphones; ``'close'`` (0.03) renders it as
+            movement.  The base is lifted when a residual would otherwise
+            make a delay negative (a head centre within *head_half* of a
+            speaker), so delays are always ``>= 0``.
+        shadow_ild_db : float, optional
+            A level cue on the shadowed ear, in dB at full shadow, ``<= 0``
+            (default ``0.0``: pure inverse distance).  Folded into
+            ``gain_l`` / ``gain_r`` as ``10 ** (shadow_ild_db * a / 20)``
+            with the same 0..1 shadow amount ``a`` that sets the cutoff,
+            so the compiled decoders need nothing new.  :data:`SHADOW_ILD_DB`
+            (-6) is the value judged right on headphones.
 
         Returns
         -------
@@ -995,7 +1096,8 @@ class SpeakerArray:
         ValueError
             For an unknown *facing*, a non-positive *head_half*, a listener
             standing exactly on a speaker (the inverse-distance gain is
-            undefined there), or a delay past *max_delay*.
+            undefined there), a delay past *max_delay*, a *travel* outside
+            0..1, or a positive *shadow_ild_db*.
         """
         if facing not in FACINGS:
             raise ValueError(
@@ -1036,9 +1138,21 @@ class SpeakerArray:
         right[axis] = point[axis] + offset
         ear_l, ear_r = tuple(left), tuple(right)
 
-        dl, dr, gl, gr, sl, sr = [], [], [], [], [], []
-        worst_s, worst_label = 0.0, self._labels[0]
+        scale = resolve_travel(travel)
+        ild_db = _as_float(shadow_ild_db, 'shadow_ild_db')
+        if not (ild_db <= 0.0):            # also refuses NaN
+            raise ValueError(
+                f"shadow_ild_db={shadow_ild_db!r} must be 0 or negative: it "
+                f"attenuates the ear the head shadows, and the decoder's "
+                f"gains are normalized so the near ear is exactly 1.0 -- a "
+                f"boost would push the far ear above it. {SHADOW_ILD_DB} is "
+                f"the value judged right on headphones; 0 is no cue.")
+
+        # Pass one: the three distances per speaker. The travel split needs
+        # the nearest CENTRE distance before any delay can be written.
+        geom = []
         for label, p in zip(self._labels, self._positions):
+            d_c = math.dist(p, point)
             d_l = math.dist(p, ear_l)
             d_r = math.dist(p, ear_r)
             if d_l <= 0.0 or d_r <= 0.0:
@@ -1049,11 +1163,30 @@ class SpeakerArray:
                     f"the listener more than head_half ({half} {self._units}) "
                     "from every speaker, or audition from the array's centre "
                     "(listener=None).")
+            geom.append((label, d_c, d_l, d_r))
+        d_min = min(g[1] for g in geom)
+        # The common base: the nearest speaker's centre distance, lifted when
+        # a residual (an ear nearer than the centre) would otherwise take a
+        # delay below zero. Equal to d_min for every listener more than
+        # head_half from its nearest speaker, so at travel 1.0 every delay is
+        # exactly the ear path length, as it always was.
+        base = max(d_min, max(g[1] - min(g[2], g[3]) for g in geom)) / self._speed
+
+        dl, dr, gl, gr, sl, sr, tv = [], [], [], [], [], [], []
+        worst_s, worst_label = 0.0, self._labels[0]
+        for label, d_c, d_l, d_r in geom:
             ref = min(d_l, d_r)
-            gl.append(ref / d_l)
-            gr.append(ref / d_r)
-            t_l = d_l / self._speed
-            t_r = d_r / self._speed
+            # The shadow rises with how much further the far ear is,
+            # saturating at one full head width -- a source straight to one
+            # side, where the extra path is exactly 2 * head_half.
+            a_l = min(1.0, max(0.0, (d_l - d_r) / (2.0 * half)))
+            a_r = min(1.0, max(0.0, (d_r - d_l) / (2.0 * half)))
+            gl.append((ref / d_l) * 10.0 ** (ild_db * a_l / 20.0))
+            gr.append((ref / d_r) * 10.0 ** (ild_db * a_r / 20.0))
+            travel_s = (d_c - d_min) / self._speed
+            tv.append(travel_s)
+            t_l = base + scale * travel_s + (d_l - d_c) / self._speed
+            t_r = base + scale * travel_s + (d_r - d_c) / self._speed
             if max(t_l, t_r) > worst_s:
                 worst_s, worst_label = max(t_l, t_r), label
             if sample_rate is None:
@@ -1062,11 +1195,6 @@ class SpeakerArray:
             else:
                 dl.append(int(round(t_l * sample_rate)))
                 dr.append(int(round(t_r * sample_rate)))
-            # The shadow rises with how much further the far ear is,
-            # saturating at one full head width -- a source straight to one
-            # side, where the extra path is exactly 2 * head_half.
-            a_l = min(1.0, max(0.0, (d_l - d_r) / (2.0 * half)))
-            a_r = min(1.0, max(0.0, (d_r - d_l) / (2.0 * half)))
             sl.append(SHADOW_HI_HZ + (SHADOW_LO_HZ - SHADOW_HI_HZ) * a_l)
             sr.append(SHADOW_HI_HZ + (SHADOW_LO_HZ - SHADOW_HI_HZ) * a_r)
 
@@ -1077,9 +1205,10 @@ class SpeakerArray:
                     f"the furthest speaker in {self._what()} ({worst_label!r}) "
                     f"is {worst_s:.2f} s from the listener at "
                     f"{tuple(point)!r}, past the {limit:.2f} s delay line. "
-                    "Move the listener inside the array, or fold this one "
-                    "offline with fold_to_stereo (in this module), which has "
-                    "no delay limit.")
+                    "Move the listener inside the array, shrink the arrival "
+                    "spread with travel= (0.03 keeps every interaural cue), "
+                    "or fold this one offline with fold_to_stereo (in this "
+                    "module), which has no delay limit.")
 
         return BinauralCoefficients(
             labels=self._labels,
@@ -1087,7 +1216,8 @@ class SpeakerArray:
             gain_l=tuple(gl), gain_r=tuple(gr),
             shadow_l_hz=tuple(sl), shadow_r_hz=tuple(sr),
             listener=tuple(point), facing=facing, head_half=half,
-            sample_rate=None if sample_rate is None else int(sample_rate))
+            sample_rate=None if sample_rate is None else int(sample_rate),
+            travel=scale, shadow_ild_db=ild_db, travel_delays=tuple(tv))
 
     # ------------------------------------------------------------------
     # orderings a composer reaches for
@@ -1232,7 +1362,9 @@ DEFAULT_FOLD_SAMPLE_RATE = 48000
 def fold_to_stereo(block, array: 'SpeakerArray', listener=None, *,
                    facing: str = 'north',
                    head_half: Optional[float] = None,
-                   sample_rate: int = DEFAULT_FOLD_SAMPLE_RATE):
+                   sample_rate: int = DEFAULT_FOLD_SAMPLE_RATE,
+                   travel=1.0,
+                   shadow_ild_db: float = 0.0):
     """Fold a finished multichannel block down to two ears, offline.
 
     The second consumer this module's opening paragraph names, and the
@@ -1281,6 +1413,12 @@ def fold_to_stereo(block, array: 'SpeakerArray', listener=None, *,
     sample_rate : int, optional
         The block's sample rate.  Delays are quantized to whole samples at
         this rate, so passing the wrong one moves every speaker.
+    travel : float or str, optional
+        The travel scale (``0..1`` or a :data:`TRAVEL_PRESETS` name),
+        exactly as :meth:`SpeakerArray.binaural_coefficients` takes it.
+    shadow_ild_db : float, optional
+        The shadow level cue in dB, ``<= 0``; see
+        :meth:`SpeakerArray.binaural_coefficients`.
 
     Returns
     -------
@@ -1355,7 +1493,9 @@ def fold_to_stereo(block, array: 'SpeakerArray', listener=None, *,
     # the decoder cannot reach is precisely why the refusals point here.
     coeffs = array.binaural_coefficients(listener, facing=facing,
                                          head_half=head_half,
-                                         sample_rate=sample_rate)
+                                         sample_rate=sample_rate,
+                                         travel=travel,
+                                         shadow_ild_db=shadow_ild_db)
     longest = max(max(coeffs.delay_l), max(coeffs.delay_r))
     out = np.zeros((n_frames + longest, 2), dtype=float)
     ears = ((coeffs.delay_l, coeffs.gain_l, coeffs.shadow_l_hz),

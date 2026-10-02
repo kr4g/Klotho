@@ -140,6 +140,7 @@
     var recBtn = document.getElementById(wid + "_rec");
     if (recBtn && typeof bridge.record === "function") {
         var stemsBox = document.getElementById(wid + "_stems");
+        var binauralBox = document.getElementById(wid + "_binaural");
         var dlEl = document.getElementById(wid + "_dl");
         var recReady = bridge.ensureReady();
         KlothoGateToggle(recBtn, recReady);
@@ -176,6 +177,7 @@
             clearError();
             var result = await bridge.record(null, {
                 stems: !!(stemsBox && stemsBox.checked),
+                binaural: !!(binauralBox && binauralBox.checked),
                 onError: showError,
             });
             recBtn.style.background = "#16213e";

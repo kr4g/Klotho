@@ -123,16 +123,19 @@ def synthdef_loader_js(needed_json):
 }})();"""
 
 
-def control_bar_html(wid, record=False, stems=False):
+def control_bar_html(wid, record=False, stems=False, binaural=None):
     """Playback control bar. The play button renders disabled and greyed
     out; the widget controller enables it via ``KlothoGateToggle`` when
     the engine-ready warm-up settles.
 
     ``record=True`` inserts a record button between play and loop (plus a
     hidden download-link container); ``stems=True`` (Score payloads with
-    registered tracks) additionally appends a "stems" checkbox. Widget
-    controllers key off element presence, so the defaults keep existing
-    call sites byte-identical.
+    registered tracks) additionally appends a "stems" checkbox; ``binaural``
+    (``None`` = no box; ``False`` / ``True`` = a "binaural" checkbox with
+    that initial state, for a score with speaker geometry) appends the box
+    that decodes the stems through the headphone fold. Widget controllers
+    key off element presence, so the defaults keep existing call sites
+    byte-identical.
     """
     record_html = f'''
     <button id="{wid}_rec" disabled title="Record" style="
@@ -158,6 +161,13 @@ def control_bar_html(wid, record=False, stems=False):
             width:13px;height:13px;accent-color:#ef4444;cursor:pointer;margin:0;">
         <span style="color:#a0a0a0;font-size:11px;">stems</span>
     </label>''' if record and stems else ''
+    binaural_html = f'''
+    <label style="display:inline-flex;align-items:center;gap:3px;margin-left:2px;cursor:pointer;"
+           title="Decode each stem through the headphone fold (stems then sum to the mix)">
+        <input id="{wid}_binaural" type="checkbox"{" checked" if binaural else ""} style="
+            width:13px;height:13px;accent-color:#ef4444;cursor:pointer;margin:0;">
+        <span style="color:#a0a0a0;font-size:11px;">binaural</span>
+    </label>''' if record and binaural is not None else ''
     download_html = f'''
     <span id="{wid}_dl" style="display:none;align-items:center;"></span>''' if record else ''
     return f'''<div id="{wid}" style="
@@ -211,5 +221,5 @@ def control_bar_html(wid, record=False, stems=False):
             <path d="M7 22l-4-4 4-4"></path>
             <path d="M21 13v1a4 4 0 0 1-4 4H3"></path>
         </svg>
-    </button>{stems_html}{download_html}
+    </button>{stems_html}{binaural_html}{download_html}
 </div>'''

@@ -2,7 +2,7 @@ from ._klotho_plot import transport_kwargs
 
 _PASSTHROUGH_KWARGS = frozenset({
     'beat', 'bpm', 'arp', 'strum', 'direction', 'pause', 'loop', 'ring_time',
-    'record',
+    'record', 'binaural', 'travel', 'shadow_ild_db',
 })
 
 
@@ -57,7 +57,9 @@ def _plot_score(score, figsize: tuple[float, float] | None = None,
         convert_score_to_sc_animation_events,
     )
 
-    audio_payload = convert_score_to_sc_animation_events(score)
+    audio_payload = convert_score_to_sc_animation_events(
+        score, travel=kwargs.get('travel', 1.0),
+        shadow_ild_db=kwargs.get('shadow_ild_db', 0.0))
 
     return AnimatedTimelineSvgFigure(
         svg_data=svg_data,
@@ -65,5 +67,6 @@ def _plot_score(score, figsize: tuple[float, float] | None = None,
         dur=dur,
         glow=glow,
         record=bool(kwargs.get('record', False)),
+        binaural=bool(kwargs.get('binaural', False)),
         **transport_kwargs(kwargs),
     )

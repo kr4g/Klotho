@@ -19,6 +19,9 @@ _PLAYBACK_KWARGS = frozenset(
         "inst",
         "defName",
         "record",
+        "binaural",
+        "travel",
+        "shadow_ild_db",
     }
 )
 

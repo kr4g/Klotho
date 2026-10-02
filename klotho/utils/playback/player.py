@@ -44,6 +44,20 @@ def play(obj, **kwargs):
         every track as a separate time-aligned stem (plus the full mix)
         delivered as one ZIP.
 
+        ``binaural=True`` (a ``Score`` whose tracks declare a
+        ``SpeakerArray``, with ``record=True``) pre-checks the widget's
+        "binaural" box: the stems are then decoded through the same
+        headphone fold as the mix -- one ``__spatialDecodeN`` per track
+        reading the array's geometry -- so each stem is a stereo file of
+        the whole track as the listener hears it, and the stems sum to the
+        mix.  The box is offered for any score with geometry; without it
+        a spatial track's stem carries its first two speakers only.
+
+        ``travel`` (``0..1`` or ``'full'`` / ``'compact'`` / ``'close'``)
+        and ``shadow_ild_db`` (``<= 0``) are the decoder's options,
+        applied at lowering; see
+        :meth:`~klotho.thetos.spatial.SpeakerArray.binaural_coefficients`.
+
         ``inst`` selects the instrument for pitch-like objects
         (``Pitch``, ``PitchCollection``, ``Scale``, ``Chord``,
         ``Spectrum``): pass a SynthDef name string (exact match,
@@ -71,6 +85,7 @@ def play(obj, **kwargs):
         ring_time = kwargs.pop('ring_time', 5)
         loop = kwargs.pop('loop', False)
         record = kwargs.pop('record', False)
+        binaural = kwargs.pop('binaural', False)
         payload = convert_score_to_sc_events(obj, **kwargs)
         engine_obj = SuperSonicEngine(
             payload["events"],
@@ -79,6 +94,7 @@ def play(obj, **kwargs):
             ring_time=ring_time,
             loop=loop,
             record=record,
+            binaural=binaural,
         )
         return engine_obj.display()
 
@@ -92,6 +108,13 @@ def play(obj, **kwargs):
     ring_time = kwargs.pop('ring_time', 5)
     loop = kwargs.pop('loop', False)
     record = kwargs.pop('record', False)
+    if kwargs.pop('binaural', False):
+        raise ValueError(
+            "binaural=True is a Score recording option: the headphone fold "
+            "needs a speaker array, which only a Score track declares "
+            "(score.track(name, speakers=SpeakerArray...)). This object has "
+            f"no tracks ({type(obj).__name__}); put it in a Score, or drop "
+            "binaural=.")
 
     from klotho.chronos.temporal_units.temporal import (
         TemporalBlock, TemporalUnitSequence,

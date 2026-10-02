@@ -40,7 +40,12 @@
   // nothing in the output to say so. Pages carrying saved 10.17/10.18
   // outputs already set V5, so V6 must key on its own name to install over
   // them. Same marker discipline: old instances keep the old prototype.
-  if (globalThis.__klothoSchedCoreV6) return;
+  // V7 (binaural stems): play() hands its binauralStems option to
+  // setupStemTaps, which decodes each stem through the headphone fold
+  // instead of tapping lanes 0-1. A page holding a V6 core would take the
+  // option and drop it on the floor -- plain stems, no error -- so V7 keys
+  // on its own name. Same marker discipline.
+  if (globalThis.__klothoSchedCoreV7) return;
 
   // The supersonic-scsynth engine holds at most SCHEDULER_SLOT_COUNT (512)
   // timestamped bundles; when that queue is full an arriving bundle is
@@ -1060,11 +1065,13 @@
         }
 
         // Stems recording: tap each track's post-FX bus onto its own
-        // hardware output pair for the widget's capture node.
+        // hardware output pair for the widget's capture node. binauralStems
+        // decodes each tap through the headphone fold (scheduler_score.js
+        // setupStemTaps) so the stems sum to the folded mix.
         this._stemLayout = null;
         if (options.stemTaps && this._trackMap
             && typeof this.setupStemTaps === 'function') {
-          this._stemLayout = this.setupStemTaps();
+          this._stemLayout = this.setupStemTaps({ binaural: !!options.binauralStems });
         }
 
         // Control envelopes are independent of track/insert setup: they fire
@@ -1180,4 +1187,5 @@
   globalThis.__klothoSchedCoreV4 = true;
   globalThis.__klothoSchedCoreV5 = true;
   globalThis.__klothoSchedCoreV6 = true;
+  globalThis.__klothoSchedCoreV7 = true;
 })();

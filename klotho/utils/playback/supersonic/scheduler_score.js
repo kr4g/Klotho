@@ -658,14 +658,26 @@
     this._geomPreload = null;
   };
 
-  // Stems recording: one extra __busRouter per non-main track, placed
-  // AFTER that track's summing router so it reads the post-fader signal
-  // off the track's fxBus (the router's ReplaceOut has already run) and
-  // sums it onto a dedicated hardware output pair for the capture node.
-  // The master pair (out 0/1) needs no tap. Taps live inside the track
-  // groups, so the normal /g_freeAll teardown frees them.
-  proto.setupStemTaps = function() {
+  // Stems recording: one extra tap per non-main track, placed AFTER that
+  // track's summing router so it reads the post-fader signal off the
+  // track's fxBus (the router's ReplaceOut has already run) and sums it
+  // onto a dedicated hardware output pair for the capture node. The
+  // master pair (out 0/1) needs no tap. Taps live inside the track groups,
+  // so the normal /g_freeAll teardown frees them.
+  //
+  // options.binaural: the tap is the track's own __spatialDecodeW instead
+  // of a stereo router -- the headphone fold main uses, reading the SAME
+  // geometry buffer. W is the track's width, so a track as wide as the
+  // array decodes every speaker it writes, and a stereo track (which sums
+  // into lanes 0-1 of main) decodes through __spatialDecode2 on frames 0-1
+  // of that buffer: exactly where the mix puts it. The decoder is linear
+  // and every tap reads what the summing routers read, so the stems sum to
+  // the folded mix on out 0/1. Without geometry there is nothing to decode
+  // with; the taps stay routers and the warning says so, because a silent
+  // plain-stems pass is a result the composer would trust.
+  proto.setupStemTaps = function(options) {
     if (!this._trackMap || !this._trackOrder) return null;
+    options = options || {};
     var STEM_OUT_BASE = 2;
     var MAX_STEMS = 15; // output channels 2..31
     var sonic = this.sonic;
@@ -675,18 +687,35 @@
         + names.length + ' tracks get separate stems (output-channel limit).');
       names = names.slice(0, MAX_STEMS);
     }
+    var decode = !!options.binaural;
+    var geom = this._geomPreload || null;
+    if (decode && !geom) {
+      console.warn('[Klotho] binaural stems: this score has no speaker '
+        + 'geometry to fold with (a labels-only array, or no array), so the '
+        + 'stems cannot be decoded; recording plain stereo stems instead. '
+        + 'Declare the track with a SpeakerArray for a binaural pass.');
+      decode = false;
+    }
     var layout = [];
     var folded = [];
     for (var i = 0; i < names.length; i++) {
       var track = this._trackMap[names[i]];
       if (!track || track.routerNode == null) continue;
+      var outCh = STEM_OUT_BASE + 2 * i;
+      var tapId = sonic.nextNodeId();
+      if (decode) {
+        sonic.send('/s_new', decoderDefName(track.width), tapId, 3,
+          track.routerNode,
+          'inBus', track.fxBus, 'outBus', outCh,
+          'bufnum', geom.bufnum, 'gain', 1.0);
+        layout.push({ name: names[i], ch: [outCh, outCh + 1], decoded: true });
+        continue;
+      }
       // A stem pair is two hardware channels wide and the next track's pair
       // starts two channels later, so a spatial track's stem carries its
       // first two speakers and no more. Said out loud rather than quietly
       // handing back a stem that is missing most of the music.
       if (track.width > 2) folded.push(names[i]);
-      var outCh = STEM_OUT_BASE + 2 * i;
-      var tapId = sonic.nextNodeId();
       sonic.send('/s_new', '__busRouter', tapId, 3, track.routerNode,
         'inBus', track.fxBus, 'outBus', outCh, 'gain', 1.0);
       layout.push({ name: names[i], ch: [outCh, outCh + 1] });
@@ -694,8 +723,8 @@
     if (folded.length > 0) {
       console.warn('[Klotho] stems: ' + folded.join(', ') + ' have more than '
         + 'two speakers, and a stem is a stereo pair -- those stems carry '
-        + 'speakers 1 and 2 only. Record the full mix for the headphone fold '
-        + 'of the whole array.');
+        + 'speakers 1 and 2 only. Tick "binaural" to decode every stem '
+        + 'through the headphone fold, or record the full mix.');
     }
     return layout;
   };
