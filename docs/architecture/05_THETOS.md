@@ -660,7 +660,7 @@ Key surface:
 | `score.append(...)` / `score.prepend(...)` | Place relative to current extent |
 | `score[name]` | Look up a `ScoreItem` by name |
 | `score.track(name, inserts=[…])` | Register a named track with insert effects |
-| `score.from_ensemble(ensemble)` | Create tracks from an `Ensemble` |
+| `score.from_ensemble(ensemble, speakers=…)` | Create tracks from an `Ensemble`; `speakers=` declares every family track spatial (a dict chooses per family) |
 | `score.start` / `score.end` / `score.duration` | Timeline extent |
 | `score.write(...)` | Export |
 | `item.set_duration(secs, ripple=False)` | Scale the owned unit's bpm to hit a duration |

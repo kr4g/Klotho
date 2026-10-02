@@ -547,7 +547,46 @@ The native SC scheduler (`EventScheduler.sc`) will gain the same
 fire-time inspection path in a follow-up using
 `SynthDescLib.global.at(name).controlDict.includesKey(\gate)`. Until
 that lands, SC scheduling falls back to consuming any explicit
-`type:"release"` events as before.
+`type:"release"` events as before. (Since 2026-10-01 the file also says
+it outright: `meta.defs[defName].gate`, below.)
+
+### `Score.write`: the file a native player reads
+
+`Score.write(path)` serializes the SAME payload `play(score)` auditions
+-- `convert_score_to_sc_events` -- so each `new` carries `defName`,
+`group`, and on a spatial track `speaker` and `speakerLane`, and `meta`
+carries `groups`, `inserts` and `spatial` (`arrays`, `tracks` with their
+widths) exactly as the browser gets them. Two rules the reader must
+apply are the browser's: a `group` with no track entry falls back
+`default -> main`, and `main` is built `max(every declared width, 2)`
+wide whether or not it declares an array.
+
+What the file adds, in `write()` and not in the converter (the
+`play(score)` payload is pinned by the parity oracles and must not move
+for a key only a file reader needs):
+
+| key | always | meaning |
+|---|---|---|
+| `meta.blockSize` | yes | control-envelope block size (the browser reads it from `control_data`) |
+| `meta.defNames` | yes | every defName used by `new` events and insert chains, sorted -- preflight the `.scsyndef` directory and refuse a missing def instead of `Synth`-ing nothing |
+| `meta.defs` | yes | `{defName: {kind, gate, ins, outs}}` from the registry; `gate` is whether `releaseAfter` may become `/n_set gate 0` (`null` when the def is unknown to the manifest) |
+| `meta.samples` | only when a `buf*` pfield names a sample | `{name: {file, channels, sampleRate, frames, duration}}`; the WAV is written to `<stem>_samples/<name>.wav` beside the JSON and `file` is that path, relative to the JSON's directory |
+| `meta.controlEnvelopes` | only with control envelopes | the descriptors; the buffer goes to the companion `<stem>.wav` |
+
+**The point-source rule** (2026-10-01) applies on every path --
+`play`, `plot`, `write` -- because it lives in `_apply_spatial_routing`,
+the one pass that knows both a track's array and a def's width. Every
+bundled instrument writes two channels, so at speaker `k` a 2-out def
+also sounded on `k+1` at the compiled default `pan` 0.0: the bleed was
+the default. On a spatial lane a 2-out def that declares `pan` is pinned
+to `pan=-1` unless the composer set pan on that event; an authored pan
+is kept and warned about once per def. "Set" is provenance, not value
+(an authored 0.0 is the default 0.0), so lowering records the authored
+pfields in a side table keyed by event identity
+(`_sc_assembly._PROVENANCE_KEYS`) that never enters the payload. A 2-out
+def with no `pan` control is left alone -- it genuinely occupies two
+adjacent speakers -- and the lane-overrun refusal at the last speaker
+stands (a pinned def still `Out.ar`s two channels).
 
 ### Session Boot
 
