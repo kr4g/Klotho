@@ -358,6 +358,78 @@ the Web Audio capture: the browser build of scsynth has no filesystem,
 `/b_write` is a blocked command, and SuperSonic's built-in capture API
 is SAB-only and 1-second-capped — hence the worklet tap.
 
+### Binaural stems (spatial scores)
+
+A spatial score's **mix** is already the headphone fold: `__spatialDecodeN`
+on main reads the whole array through the geometry buffer and writes
+output 0/1. Its **stems**, by default, are not: a plain stem tap is a
+stereo `__busRouter` on lanes 0–1 of the track, so a 24-speaker track's
+stem carries speakers 1 and 2 (the scheduler warns). For any score whose
+widest array carries positions the widget offers a **binaural** box
+(`play(score, record=True, binaural=True)` pre-checks it; `plot(...)` takes
+the same kwarg). Ticked, every stem tap is the track's own
+`__spatialDecodeW` on the SAME geometry buffer, placed after the track's
+summing router on the post-fader bus the mix reads:
+
+```
+array (24 wide)  fxBus ──__busRouter24──▶ main srcBus ──…──▶ __spatialDecode24 ─▶ out 0/1   (mix)
+                 fxBus ──__spatialDecode24 (bufnum = geometry) ────────────────▶ out 2/3   (stem)
+keys  (stereo)   fxBus ──__busRouter──────▶ main srcBus lanes 0–1
+                 fxBus ──__spatialDecode2  (bufnum = geometry) ────────────────▶ out 4/5   (stem)
+```
+
+The decoder is linear (delay, gain, one-pole), so **the stems sum to the
+mix**: measured in an NRT render driven by the real scheduler sources, the
+residual is −150 dBFS (`tests/test_binaural_stems_nrt.py`). A stereo
+track inside a spatial score decodes through `__spatialDecode2` on frames
+0–1 of the same table — exactly where the mix puts it — so that identity
+holds for it too. The widget ships one decoder per distinct track width
+whenever `record=True` and geometry exists (`engine.needed_stem_decoders`).
+`binaural=True` is refused without `record=True` and on a score with no
+geometry (labels-only array, or none), naming the fix; the scheduler
+itself falls back to plain taps with a warning if a hand-built payload
+asks for binaural with no table.
+
+### The fold's two options: `travel` and `shadow_ild_db`
+
+Both are **lowering** options — the coefficient table is computed in
+Python (`SpeakerArray.binaural_coefficients`) and embedded in
+`meta.spatial.arrays[*].decoder` — so they are kwargs of `play`,
+`plot(...).play` and `Score.write`, and the compiled decoders need
+nothing new.
+
+* **`travel`** (`0..1`, default `1.0`, or `'full'` / `'compact'` (0.10) /
+  `'close'` (0.03) from `klotho.thetos.spatial.TRAVEL_PRESETS`) scales only
+  the *propagation* part of each delay — how much further a speaker is
+  from the head than the nearest one — and leaves the interaural residual
+  alone. The ITD, ILD and head shadow are therefore identical at every
+  scale; only the spread of arrivals *across* speakers shrinks. On the
+  250 × 180 ft Sonic Pavilion array the full spread is 137 ms and a quick
+  gesture folds as flams and echoes; at 0.03 it folds as movement, which
+  is the value judged right on headphones.
+* **`shadow_ild_db`** (`<= 0`, default `0.0`) adds a level cue on the
+  shadowed ear, `shadow_ild_db × a` dB with the same 0..1 shadow amount
+  that sets the one-pole cutoff, folded into `gain_l` / `gain_r`. Pure
+  inverse distance gives a far speaker almost no level difference between
+  the ears (0.2 dB at 25 ft), so without it the cutoff carries the whole
+  lateral cue; `SHADOW_ILD_DB` (−6) restores one.
+
+The decoder entry records `travel`, `shadowIldDb` and `travelDelays` (per
+lane, the unscaled propagation seconds), so a consumer holding a table at
+one scale re-derives it at another with
+`delay + (new − travel) × travelDelays[lane]` and no geometry — which is
+how the native `EventScheduler` offers `e.travel = 0.03` on a file written
+at 1.0. The native player mirrors the whole feature:
+`e.record(path, stems: true, binaural: true)` writes the folded mix plus
+one stereo stem per track from per-track decoders on private buses, and
+`e.binauralStems = true` makes its hardware stem taps the decoders (the
+parity oracle's `--binaural`).
+
+```python
+score.write('piece.json', travel='close', shadow_ild_db=-6)   # the file carries the table
+play(score, record=True, binaural=True, travel='close', shadow_ild_db=-6)
+```
+
 ```mermaid
 flowchart LR
     subgraph "scsynth (WASM)"

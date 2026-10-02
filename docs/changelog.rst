@@ -4,6 +4,23 @@ Changelog
 Unreleased
 ----------
 
+* **Binaural stems**: ``play(score, record=True, binaural=True)`` (and the
+  widget's new "binaural" box, offered for any score with speaker
+  geometry) decodes every stem through the headphone fold -- one
+  ``__spatialDecodeW`` per track on the shared geometry buffer, after the
+  track's summing router -- so each stem is a stereo file of the whole
+  track as heard and the stems sum to the mix (measured: -150 dBFS
+  residual). A stereo track in a spatial score decodes on lanes 0-1 of the
+  same table. Plain stems are unchanged and still the default.
+* **Fold options**: ``travel`` (``0..1`` or ``'full'``/``'compact'``/
+  ``'close'``) scales only the propagation part of each decoder delay,
+  keeping every interaural cue, so a wide array stops folding as flams and
+  echoes; ``shadow_ild_db`` adds a level cue on the shadowed ear. Both on
+  ``SpeakerArray.binaural_coefficients``, ``fold_to_stereo``, ``play``,
+  ``plot(...).play`` and ``Score.write``; the written decoder entry records
+  them plus ``travelDelays`` so a player can re-scale a table itself.
+  Defaults move no existing number.
+
 * **Removed the dead TidalCycles SynthDef bank**
   (``assets/tidal_synthdefs_add.scd``, 31 definitions). It had never been
   compiled: zero ``.scsyndef`` files, zero manifest entries, and no
