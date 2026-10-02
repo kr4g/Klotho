@@ -569,7 +569,7 @@ for a key only a file reader needs):
 |---|---|---|
 | `meta.blockSize` | yes | control-envelope block size (the browser reads it from `control_data`) |
 | `meta.defNames` | yes | every defName used by `new` events and insert chains, sorted -- preflight the `.scsyndef` directory and refuse a missing def instead of `Synth`-ing nothing |
-| `meta.defs` | yes | `{defName: {kind, gate, ins, outs}}` from the registry; `gate` is whether `releaseAfter` may become `/n_set gate 0` (`null` when the def is unknown to the manifest) |
+| `meta.defs` | yes | `{defName: {kind, gate, ins, outs, monoSafe}}` from the registry; `gate` is whether `releaseAfter` may become `/n_set gate 0` (`null` when the def is unknown to the manifest); `monoSafe` is whether the loader marked the def mono-safe (`registry.mark_mono_safe`), the only way a 2-out def appears on a track's LAST lane |
 | `meta.samples` | only when a `buf*` pfield names a sample | `{name: {file, channels, sampleRate, frames, duration}}`; the WAV is written to `<stem>_samples/<name>.wav` beside the JSON and `file` is that path, relative to the JSON's directory |
 | `meta.controlEnvelopes` | only with control envelopes | the descriptors; the buffer goes to the companion `<stem>.wav` |
 
@@ -583,10 +583,29 @@ to `pan=-1` unless the composer set pan on that event; an authored pan
 is kept and warned about once per def. "Set" is provenance, not value
 (an authored 0.0 is the default 0.0), so lowering records the authored
 pfields in a side table keyed by event identity
-(`_sc_assembly._PROVENANCE_KEYS`) that never enters the payload. A 2-out
+(`_sc_assembly._PROVENANCE_KEYS`) that never enters the payload. An
+authored -1 is kept quietly: it is the point source by hand. A 2-out
 def with no `pan` control is left alone -- it genuinely occupies two
-adjacent speakers -- and the lane-overrun refusal at the last speaker
-stands (a pinned def still `Out.ar`s two channels).
+adjacent speakers.
+
+**The last speaker** (docket NSP-3, relaxed 2026-10-01). A pinned 2-out
+def still `Out.ar`s two channels, so at the last lane it writes one lane
+past the array; Klotho cannot see whether that second channel is silent.
+A bank's loader can: render the def through scsynth NRT at `pan=-1` and
+check that every sample of channel 2 is bit-exact 0.0 (a `Pan2` last in
+the graph passes; `Pan2(...) + GVerb(...)` does not -- the Sonic Pavilion
+bank's `clank` and `woodblock` declare `pan` and still fail it). Then
+`registry.mark_mono_safe([...])` (or `register_compiled(...,
+mono_safe=True)`) records the claim, and `_apply_spatial_routing` allows
+the def on the last lane when its pan is pinned or authored to -1: the
+extra write is exactly 0.0 through the additive `Out`/`OffsetOut` stage
+the mark requires. Everything else about the overrun is unchanged, and
+the refusal now says why -- no `pan` control, not marked, or the authored
+pan -- so the composer knows what would help. A later `set` of pan other
+than -1 on such a node is refused too. The mark is refused, all or
+nothing, for a def not registered at runtime (bundled defs are not
+markable), one that is not 2-out, one with no `pan`, or one writing with
+`XOut`/`ReplaceOut`.
 
 ### Session Boot
 

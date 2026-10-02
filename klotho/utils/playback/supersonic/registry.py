@@ -50,7 +50,7 @@ def registry_version() -> int:
 
 
 def register_compiled(def_name: str, compiled_bytes: bytes, controls: dict,
-                      kind: str = "inst") -> str:
+                      kind: str = "inst", mono_safe: bool = False) -> str:
     """Register a compiled SynthDef's bytes + controls under ``def_name``.
 
     Parameters
@@ -65,6 +65,11 @@ def register_compiled(def_name: str, compiled_bytes: bytes, controls: dict,
     kind : str, optional
         ``'inst'`` (default) or ``'fx'`` — how the def participates in
         the instrument/effect taxonomy.
+    mono_safe : bool, optional
+        Record, at registration, that this 2-out def's second channel is
+        exactly 0.0 at ``pan=-1`` -- see :func:`mark_mono_safe`, which
+        applies the same checks and is the usual way to set it.  An
+        invalid claim raises and registers nothing.
 
     Returns
     -------
@@ -73,15 +78,120 @@ def register_compiled(def_name: str, compiled_bytes: bytes, controls: dict,
     """
     if kind not in ("inst", "fx"):
         raise ValueError(f"kind must be 'inst' or 'fx', got {kind!r}")
-    global _REGISTRY_VERSION
-    _RUNTIME[def_name] = {
+    entry = {
         "b64": base64.b64encode(bytes(compiled_bytes)).decode("ascii"),
         "controls": dict(controls),
         "kind": kind,
         "io": _io_from_compiled(compiled_bytes, def_name),
     }
+    if mono_safe:
+        problems = _mono_safe_problems(def_name, entry)
+        if problems:
+            raise ValueError(_mono_safe_refusal({def_name: problems}))
+        entry["mono_safe"] = True
+    global _REGISTRY_VERSION
+    _RUNTIME[def_name] = entry
     _REGISTRY_VERSION += 1
     return def_name
+
+
+#: Output UGens that ADD to the bus.  A mono-safe def on the last lane also
+#: writes lane ``width`` (one past the end) with exactly 0.0; through these
+#: that is a no-op, through ``ReplaceOut``/``XOut`` it would overwrite
+#: whatever the next bus holds.
+_ADDITIVE_WRITERS = frozenset({"Out", "OffsetOut"})
+
+
+def _mono_safe_problems(def_name: str, entry: dict) -> list:
+    """Every reason ``entry`` cannot carry the mono-safe mark; ``[]`` if it can."""
+    problems = []
+    io = entry.get("io") or {}
+    outs = io.get("outs")
+    if outs != 2:
+        problems.append(
+            f"writes {outs if outs is not None else 'an unrecorded number of'} "
+            f"channel{'' if outs == 1 else 's'}; mono-safe is a claim about a "
+            f"2-channel def's second channel")
+    writers = sorted({w.get("ugen") for w in io.get("writes") or []})
+    bad = [w for w in writers if w not in _ADDITIVE_WRITERS]
+    if bad:
+        problems.append(
+            f"writes with {', '.join(bad)}, which would overwrite the lane "
+            f"above the last speaker; only an additive Out/OffsetOut stage "
+            f"leaves it untouched")
+    if "pan" not in (entry.get("controls") or {}):
+        problems.append("declares no pan control, so nothing pins it to one speaker")
+    return problems
+
+
+def _mono_safe_refusal(by_name: dict) -> str:
+    lines = [f"  {name!r}: " + "; ".join(reasons)
+             for name, reasons in by_name.items()]
+    return (
+        "mark_mono_safe refused (nothing was marked):\n" + "\n".join(lines) +
+        "\nThe mark says a 2-out def's second channel is exactly 0.0 at pan=-1, "
+        "as an NRT render showed; it lets the def sit on the LAST speaker of an "
+        "array as a point source."
+    )
+
+
+def mark_mono_safe(def_names) -> list:
+    """Record that each named runtime def is **mono-safe**: a 2-out def
+    whose second channel is bit-exact 0.0 at ``pan=-1``.
+
+    This is the loader's claim, not Klotho's inference -- Klotho cannot
+    see an output stage.  Make it only after rendering the def through
+    scsynth NRT at ``pan=-1`` and checking that every sample of its second
+    channel is 0.0 (a ``Pan2``/``Balance2`` LAST in the graph passes; a
+    def that pans and then adds a stereo reverb does not).  The Sonic
+    Pavilion bank's canary list is produced exactly this way.
+
+    With the mark, ``_apply_spatial_routing`` lets the def sit on the LAST
+    lane of a speaker array when its pan is pinned or authored to -1: the
+    second channel then lands one lane past the array as exactly 0.0,
+    which an additive ``Out``/``OffsetOut`` turns into a no-op.  Without
+    it the lane-overrun refusal stands.
+
+    Refused, all-or-nothing and naming every reason, for a name that is
+    not registered at runtime (bundled defs are not markable: nothing
+    rendered them), a def that does not write exactly 2 channels, one with
+    no ``pan`` control, or one whose output UGen is not additive.
+
+    Returns the names, in order, for chaining.
+    """
+    names = list(def_names)
+    problems = {}
+    for name in names:
+        entry = _RUNTIME.get(name)
+        if entry is None:
+            problems[name] = [
+                "not registered at runtime -- only a def registered with "
+                "register_compiled()/register_compiled_file() can be marked, "
+                "because the mark is a claim about those compiled bytes"]
+            continue
+        found = _mono_safe_problems(name, entry)
+        if found:
+            problems[name] = found
+    if problems:
+        raise ValueError(_mono_safe_refusal(problems))
+    global _REGISTRY_VERSION
+    for name in names:
+        _RUNTIME[name]["mono_safe"] = True
+    _REGISTRY_VERSION += 1
+    return names
+
+
+def is_mono_safe(def_name) -> bool:
+    """True iff ``def_name`` is a runtime def carrying the mono-safe mark."""
+    from klotho.thetos.instruments._shared import canonical_def_name
+    entry = _RUNTIME.get(canonical_def_name(def_name))
+    return bool(entry and entry.get("mono_safe"))
+
+
+def runtime_mono_safe() -> frozenset:
+    """The names of every runtime def marked mono-safe."""
+    return frozenset(name for name, entry in _RUNTIME.items()
+                     if entry.get("mono_safe"))
 
 
 def runtime_assets() -> dict:

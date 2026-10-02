@@ -156,13 +156,16 @@ class TestEveryKeyThePlayerReads:
         assert written['meta']['defNames'] == [
             'kl_tri', 'spatial_probe_fx24', 'spatial_probe_mono']
 
-    def test_defs_carry_kind_gate_and_width(self, written):
+    def test_defs_carry_kind_gate_width_and_mono_safe(self, written):
+        """``monoSafe`` is False for all three: nothing here is marked
+        (kl_tri is bundled and cannot be; the probes are not 2-out-with-pan)."""
         assert written['meta']['defs'] == {
-            'kl_tri': {'kind': 'inst', 'gate': True, 'ins': 0, 'outs': 2},
+            'kl_tri': {'kind': 'inst', 'gate': True, 'ins': 0, 'outs': 2,
+                       'monoSafe': False},
             'spatial_probe_fx24': {'kind': 'fx', 'gate': False,
-                                   'ins': 24, 'outs': 24},
+                                   'ins': 24, 'outs': 24, 'monoSafe': False},
             'spatial_probe_mono': {'kind': 'inst', 'gate': False,
-                                   'ins': 0, 'outs': 1},
+                                   'ins': 0, 'outs': 1, 'monoSafe': False},
         }
 
     def test_optional_keys_are_absent_when_unused(self, written):

@@ -793,7 +793,8 @@ def _refuse_unknown_width(def_name, group, speaker):
     )
 
 
-def _refuse_lane_overrun(def_name, group, speaker, labels, lane, outs):
+def _refuse_lane_overrun(def_name, group, speaker, labels, lane, outs,
+                         why=None):
     where = ("the master chain ('main')" if group in ('default', 'main')
              else f"track {group!r}")
     span = labels[lane:lane + outs]
@@ -803,8 +804,51 @@ def _refuse_lane_overrun(def_name, group, speaker, labels, lane, outs):
         f"{outs} adjacent speakers starting at the one it names. Speaker "
         f"{speaker!r} on {where} leaves only {len(span)} ({listed}), because "
         f"the array ends at {labels[-1]!r} -- {len(labels)} speakers in all. "
+        + (f"{why} " if why else "") +
         f"Use a 1-channel SynthDef for a point source at the last speaker, or "
         f"name a speaker with {outs - 1} more above it."
+    )
+
+
+def _why_not_a_point_source_at_the_last_speaker(def_name, pinnable, authored,
+                                                pan):
+    """Why a 2-out def may NOT sit on the last lane -- or ``None`` when it may.
+
+    The relaxation of the lane-overrun refusal (docket NSP-3, 2026-10-01):
+    a 2-out def is allowed on the last lane when (1) it declares ``pan``
+    so the point-source rule can pin it, (2) its bank's loader has MARKED
+    it mono-safe -- an NRT render showed its second channel bit-exact 0.0
+    at pan -1 (``registry.mark_mono_safe``) -- and (3) its pan on this
+    voice is pinned or authored to -1.  Then the second channel lands one
+    lane past the array as exactly 0.0, a no-op through the additive
+    ``Out``/``OffsetOut`` stage the mark requires.  Each sentence names
+    the one condition that failed, so the composer knows what would help.
+    """
+    from klotho.utils.playback.supersonic.registry import is_mono_safe
+    if not pinnable:
+        return ("It declares no pan control, so it cannot be pinned to the "
+                "one speaker it names.")
+    if not is_mono_safe(def_name):
+        return (f"It is not marked mono-safe: nothing has shown that its "
+                f"second channel is exactly silent at pan=-1. After an NRT "
+                f"render proves that, mark it with "
+                f"klotho.utils.playback.supersonic.registry.mark_mono_safe("
+                f"[{def_name!r}]) and the last speaker is allowed.")
+    if authored and pan != -1:
+        return (f"It is mono-safe, but this voice sets pan={pan!r}, which "
+                f"would sound on the lane above the last speaker. Set pan=-1 "
+                f"(or drop pan) for a point source there.")
+    return None
+
+
+def _refuse_repan_at_last_speaker(def_name, group, speaker, pan):
+    where = ("the master chain ('main')" if group in ('default', 'main')
+             else f"track {group!r}")
+    return ValueError(
+        f"{def_name!r} at speaker {speaker!r} on {where} sits on the LAST "
+        f"lane of the array as a mono-safe point source (pan -1), and a later "
+        f"set of pan={pan!r} would make it sound on a lane the array does not "
+        f"have. Set pan=-1 there, or move the voice down a speaker to pan it."
     )
 
 
@@ -853,13 +897,18 @@ def _pin_point_source(event, provenance, def_name, group, speaker, labels,
     carry ``pan``: a slur continuation carrying the instrument's default
     would otherwise swing the node back to centre mid-note.
 
+    An authored -1 is kept and NOT warned about: it is the composer asking
+    for the point source by hand, and the warning's claim -- that the
+    voice also sounds from the next lane up -- would be false for it.
+
     What it does NOT do: a 2-out def with no ``pan`` control genuinely
     occupies two adjacent speakers (the documented contract for a 2-out
-    def) and is left alone, and the lane-overrun refusal for a 2-out def
-    at the LAST speaker stands -- a pinned def still ``Out.ar``s two
-    channels, and nothing in the registry proves its second channel is
-    exactly zero at pan -1.  See the docket (NSP-3) for the relaxation
-    that would need.
+    def) and is left alone.  The lane-overrun refusal for a 2-out def at
+    the LAST speaker is relaxed only for a def its loader has MARKED
+    mono-safe (``registry.mark_mono_safe``, after an NRT render showed
+    the second channel bit-exact 0.0 at pan -1) and only when its pan is
+    pinned or authored to -1; see
+    :func:`_why_not_a_point_source_at_the_last_speaker` (docket NSP-3).
     """
     pfields = event.get('pfields') or {}
     authored = 'pan' in (provenance or {}).get(id(event), ())
@@ -867,6 +916,8 @@ def _pin_point_source(event, provenance, def_name, group, speaker, labels,
         pinned = dict(pfields)
         pinned['pan'] = -1.0
         event['pfields'] = pinned
+        return
+    if pfields.get('pan') == -1:
         return
     if def_name in _PAN_WARNED_DEFS:
         return
@@ -949,19 +1000,31 @@ def _apply_spatial_routing(score, events, provenance=None) -> None:
         _, outs = ss_synth_channels(def_name)
         if outs is None or outs < 1:
             raise _refuse_unknown_width(def_name, group, speaker)
-        if lane + outs > len(labels):
-            raise _refuse_lane_overrun(def_name, group, speaker, labels,
-                                       lane, outs)
-        if outs == 1 and 'pan' in (event.get('pfields') or {}):
+        pfields = event.get('pfields') or {}
+        pinnable = outs == 2 and 'pan' in (manifest.get(def_name) or {})
+        authored = pinnable and 'pan' in (provenance or {}).get(id(event), ())
+        # The overrun: ``lane + outs > width``.  For a 2-out def that is
+        # exactly the LAST lane, and it is allowed there only as a marked,
+        # mono-safe point source (docket NSP-3); anything else is refused
+        # with the one reason that applies.
+        overrun = lane + outs > len(labels)
+        if overrun:
+            why = (_why_not_a_point_source_at_the_last_speaker(
+                       def_name, pinnable, authored, pfields.get('pan'))
+                   if outs == 2 else None)
+            if outs != 2 or why is not None:
+                raise _refuse_lane_overrun(def_name, group, speaker, labels,
+                                           lane, outs, why)
+        if outs == 1 and 'pan' in pfields:
             raise _refuse_pan_on_point_source(def_name, group, speaker)
 
-        pinnable = outs == 2 and 'pan' in (manifest.get(def_name) or {})
         if pinnable:
             _pin_point_source(event, provenance, def_name, group, speaker,
                               labels, lane)
 
         event['speakerLane'] = lane
-        heads[event['id']] = (speaker, lane, def_name, outs, pinnable, labels)
+        heads[event['id']] = (speaker, lane, def_name, outs, pinnable, labels,
+                              overrun)
 
     for event in events:
         if event.get('type') == 'new':
@@ -969,11 +1032,19 @@ def _apply_spatial_routing(score, events, provenance=None) -> None:
         head = heads.get(event.get('id'))
         if head is None:
             continue
-        speaker, lane, def_name, outs, pinnable, labels = head
-        if outs == 1 and 'pan' in (event.get('pfields') or {}):
+        speaker, lane, def_name, outs, pinnable, labels, last_lane = head
+        pfields = event.get('pfields') or {}
+        if outs == 1 and 'pan' in pfields:
             raise _refuse_pan_on_point_source(
                 def_name, event.get('group', 'default'), speaker)
-        if pinnable and 'pan' in (event.get('pfields') or {}):
+        if pinnable and 'pan' in pfields:
+            # On the last lane the node is there ONLY as a point source: a
+            # later authored pan other than -1 would sound past the array.
+            if (last_lane and pfields.get('pan') != -1
+                    and 'pan' in (provenance or {}).get(id(event), ())):
+                raise _refuse_repan_at_last_speaker(
+                    def_name, event.get('group', 'default'), speaker,
+                    pfields.get('pan'))
             _pin_point_source(event, provenance, def_name,
                               event.get('group', 'default'), speaker,
                               labels, lane)
@@ -1967,11 +2038,16 @@ def native_player_meta(events, meta, block_size) -> dict:
         and refuse a missing def instead of ``Synth``-ing nothing in
         silence.  ``__rest__`` markers are not defs and are excluded.
     ``defs``
-        ``{defName: {kind, gate, ins, outs}}`` from the registry: ``gate``
-        says whether ``releaseAfter`` can become ``/n_set gate 0`` on this
-        def (``None`` when the def is not in the manifest and nothing is
-        known); ``ins``/``outs`` are the recorded bus widths (``None`` when
-        unrecorded), ``kind`` is ``inst``/``fx``/``infra``.
+        ``{defName: {kind, gate, ins, outs, monoSafe}}`` from the registry:
+        ``gate`` says whether ``releaseAfter`` can become ``/n_set gate 0``
+        on this def (``None`` when the def is not in the manifest and
+        nothing is known); ``ins``/``outs`` are the recorded bus widths
+        (``None`` when unrecorded), ``kind`` is ``inst``/``fx``/``infra``;
+        ``monoSafe`` is whether the loader marked the def mono-safe
+        (``registry.mark_mono_safe``), which is the only way a 2-out def
+        can appear on a track's LAST lane -- its second channel is exactly
+        0.0 at the pan -1 the event carries, so the write one lane past
+        the array is a no-op.
 
     Added by ``Score.write`` and NOT by the converter: the ``play(score)``
     payload is pinned by the parity oracles and must not move for a key
@@ -1980,6 +2056,7 @@ def native_player_meta(events, meta, block_size) -> dict:
     from klotho.thetos.instruments._shared import (
         load_ss_manifest, ss_synth_channels, ss_synth_kind,
     )
+    from klotho.utils.playback.supersonic.registry import is_mono_safe
     names = set()
     for ev in events:
         if ev.get("type") != "new":
@@ -2004,6 +2081,7 @@ def native_player_meta(events, meta, block_size) -> dict:
             "gate": (None if controls is None else 'gate' in controls),
             "ins": ins,
             "outs": outs,
+            "monoSafe": is_mono_safe(def_name),
         }
     return {"blockSize": int(block_size), "defNames": def_names,
             "defs": defs}
