@@ -538,7 +538,8 @@ class Score:
 
         Chains can also be declared per instrument family on an
         :class:`~klotho.thetos.instruments.ensemble.Ensemble` and copied in
-        with :meth:`from_ensemble`, which creates one track per family.
+        with :meth:`from_ensemble`, which creates one track per family and
+        takes ``speakers=`` to declare those tracks spatial.
 
         Parameters
         ----------
@@ -1147,21 +1148,70 @@ class Score:
     # Ensemble integration
     # ------------------------------------------------------------------
 
-    def from_ensemble(self, ensemble) -> "Score":
+    def from_ensemble(self, ensemble, speakers=None) -> "Score":
         """Create tracks (with insert chains) from an Ensemble's family
         structure.
 
         Each family becomes a track.  Insert FX are copied with fresh
         ``uid`` values so every Score gets independent FX nodes.
+
+        Parameters
+        ----------
+        ensemble : Ensemble
+        speakers : SpeakerArray, sequence of labels, dict, or None
+            Declare the family tracks **spatial**, exactly as
+            ``track(name, speakers=...)`` would.  One array (or one label
+            sequence) is declared on EVERY family track; a dict
+            ``{family: speakers}`` declares per family, and a family the
+            dict omits stays stereo.  The family tracks are the only way
+            a family-tagged voice can be spatial -- a non-``main`` track
+            cannot be registered twice, so there is no later ``track()``
+            call that could add the array -- which is why this takes it.
+
+            Ungrouped members route to ``main``; declare main's array the
+            way it always was, ``score.track('main', speakers=...)``.
+
+        Raises
+        ------
+        ValueError
+            For ``speakers=`` on an ensemble with no families (there is
+            no track to declare it on, and a silent no-op would leave the
+            rig undeclared), for a dict naming a family the ensemble does
+            not have, and for whatever ``track()`` refuses -- a bare
+            count, an insert too narrow for the array, and so on.
         """
         from klotho.thetos.instruments.ensemble import _copy_inserts_with_fresh_uids
-        for family_name in ensemble.families:
+        families = list(ensemble.families)
+        per_family: dict = {}
+        if isinstance(speakers, dict):
+            unknown = [f for f in speakers if f not in families]
+            if unknown:
+                raise ValueError(
+                    f"speakers= names {unknown} but ensemble "
+                    f"{ensemble.name!r} has no such family; its families "
+                    f"are {families}. (Ungrouped members route to main -- "
+                    f"declare main's array with score.track('main', "
+                    f"speakers=...).)"
+                )
+            per_family = dict(speakers)
+        elif speakers is not None:
+            if not families:
+                raise ValueError(
+                    f"speakers= was given, but ensemble {ensemble.name!r} "
+                    f"has no families, so from_ensemble creates no track to "
+                    f"declare it on. Its members are ungrouped and route to "
+                    f"main: declare the array there, score.track('main', "
+                    f"speakers=...)."
+                )
+            per_family = {f: speakers for f in families}
+        for family_name in families:
             raw_inserts = ensemble.inserts(family_name)
             if raw_inserts:
                 inserts = _copy_inserts_with_fresh_uids(raw_inserts)
             else:
                 inserts = None
-            self.track(family_name, inserts=inserts)
+            self.track(family_name, inserts=inserts,
+                       speakers=per_family.get(family_name))
         return self
 
     # ------------------------------------------------------------------
@@ -1176,8 +1226,28 @@ class Score:
     ) -> None:
         """Serialize the lowered event payload to a JSON file.
 
-        If control envelopes are present, a companion ``.wav`` file
-        containing the buffer data is written alongside the JSON.
+        The file is ``{"meta": {...}, "events": [...]}``: the SAME payload
+        ``play(score)`` auditions -- ``defName``, ``group``, ``speaker``
+        and ``speakerLane`` on each event, ``meta.groups`` / ``inserts`` /
+        ``spatial`` -- plus what a native consumer needs and the browser
+        gets another way:
+
+        * ``meta.blockSize`` -- the control-envelope block size.
+        * ``meta.defNames`` -- every defName used, sorted, for a
+          preflight of the player's ``.scsyndef`` directory.
+        * ``meta.defs`` -- ``{defName: {kind, gate, ins, outs}}`` from the
+          registry (``gate`` decides whether ``releaseAfter`` is a
+          ``/n_set gate 0``).
+        * ``meta.samples`` -- only when a ``buf*`` pfield names a sample:
+          each referenced WAV is written to ``<stem>_samples/<name>.wav``
+          beside the JSON, and the entry gives that path (relative to the
+          JSON's directory) with ``channels``, ``sampleRate``, ``frames``
+          and ``duration``.
+        * ``meta.controlEnvelopes`` -- only when control envelopes exist;
+          their buffer goes to a companion ``<stem>.wav``.
+
+        Those keys are added here and not in the converter, so the
+        ``play(score)`` payload is unchanged.
 
         Parameters
         ----------
@@ -1197,6 +1267,8 @@ class Score:
 
         from klotho.utils.playback.supersonic.converters import (
             convert_score_to_sc_events,
+            native_player_meta,
+            referenced_sample_names,
             scale_payload_times,
         )
 
@@ -1214,6 +1286,13 @@ class Score:
         output: dict = {"meta": dict(meta), "events": shifted_events}
         if shifted_descriptors:
             output["meta"]["controlEnvelopes"] = shifted_descriptors
+        output["meta"].update(native_player_meta(
+            shifted_events, output["meta"],
+            ctrl.get("blockSize", self._block_size)))
+        samples = self._write_sample_files(
+            filepath, referenced_sample_names(shifted_events))
+        if samples:
+            output["meta"]["samples"] = samples
 
         with open(filepath, 'w') as f:
             json.dump(output, f, indent=2)
@@ -1233,6 +1312,46 @@ class Score:
                 )
             except ImportError:
                 print("Score: scipy not available; skipping .wav buffer export")
+
+    @staticmethod
+    def _write_sample_files(filepath, names) -> dict:
+        """Write every referenced sample's WAV beside the JSON; return
+        ``meta.samples``.
+
+        ``<stem>_samples/<name>.wav`` next to ``<stem>.json``, the name
+        used verbatim as the file stem.  The bytes are the registered
+        (or bundled) WAV exactly, so the native player's ``Buffer.read``
+        sees what the browser's ``loadSample`` saw.  Written BEFORE the
+        JSON: an unknown sample name raises here and leaves no half-made
+        file behind.
+        """
+        if not names:
+            return {}
+        import base64
+        import os
+        from pathlib import Path
+
+        from klotho.utils.playback.supersonic.samples import (
+            sample_bytes_b64, sample_info,
+        )
+        json_path = Path(filepath)
+        folder = json_path.with_name(f"{json_path.stem}_samples")
+        folder.mkdir(parents=True, exist_ok=True)
+        out: dict = {}
+        for name in names:
+            info = sample_info(name)
+            target = folder / f"{name}.wav"
+            target.write_bytes(base64.b64decode(sample_bytes_b64(name)))
+            out[name] = {
+                "file": f"{folder.name}/{name}.wav",
+                "channels": info.get("channels"),
+                "sampleRate": info.get("sampleRate"),
+                "frames": info.get("frames"),
+                "duration": info.get("duration"),
+            }
+        print(f"Score: wrote {len(out)} sample file(s) to "
+              f"{os.path.abspath(folder)}")
+        return out
 
     # ------------------------------------------------------------------
     # Utilities

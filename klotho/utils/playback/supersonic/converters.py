@@ -819,7 +819,74 @@ def _refuse_pan_on_point_source(def_name, group, speaker):
     )
 
 
-def _apply_spatial_routing(score, events) -> None:
+#: Defs already warned about under the point-source rule, once per process
+#: (the same dedupe ``_event_fyi`` uses).  Tests clear it.
+_PAN_WARNED_DEFS: set = set()
+
+
+def _pin_point_source(event, provenance, def_name, group, speaker, labels,
+                      lane) -> None:
+    """The point-source rule, applied to one event on a spatial lane.
+
+    Ruled 2026-10-01 for the Sonic Pavilion native-player contract.  Every
+    bundled instrument and every ``sp_*`` def writes two channels, so at
+    speaker ``k`` a 2-out def also sounds on ``k+1`` whenever ``pan`` is
+    not -1 -- and the compiled default is 0.0, so the bleed is what you
+    get by DEFAULT.  A 2-out def that declares a ``pan`` control is
+    therefore treated as a point source on the lane it names:
+
+    * ``pan`` NOT set by the composer on this event -> pinned to -1.0,
+      which keeps the second channel of a ``Pan2``/``Balance2`` output
+      stage at exactly zero.  The compiled default, an absent key (a
+      string ``inst`` merges no defaults at all) and an INSTRUMENT's
+      pfield default are all "not set by the composer".
+    * ``pan`` set by the composer -> kept, and warned about once per def,
+      because that voice really will sound from two speakers.
+
+    Set versus not-set is provenance, not value -- an authored 0.0 and the
+    default 0.0 are the same number -- so it is read from the lowering's
+    side table (``_sc_assembly._PROVENANCE_KEYS``), never inferred from
+    the payload.  With no table at all every pan counts as unset and is
+    pinned: the safe side.
+
+    The rule applies to ``set`` events on the same node too, when they
+    carry ``pan``: a slur continuation carrying the instrument's default
+    would otherwise swing the node back to centre mid-note.
+
+    What it does NOT do: a 2-out def with no ``pan`` control genuinely
+    occupies two adjacent speakers (the documented contract for a 2-out
+    def) and is left alone, and the lane-overrun refusal for a 2-out def
+    at the LAST speaker stands -- a pinned def still ``Out.ar``s two
+    channels, and nothing in the registry proves its second channel is
+    exactly zero at pan -1.  See the docket (NSP-3) for the relaxation
+    that would need.
+    """
+    pfields = event.get('pfields') or {}
+    authored = 'pan' in (provenance or {}).get(id(event), ())
+    if not authored:
+        pinned = dict(pfields)
+        pinned['pan'] = -1.0
+        event['pfields'] = pinned
+        return
+    if def_name in _PAN_WARNED_DEFS:
+        return
+    _PAN_WARNED_DEFS.add(def_name)
+    import warnings
+    where = ("the master chain ('main')" if group in ('default', 'main')
+             else f"track {group!r}")
+    beside = labels[lane + 1] if lane + 1 < len(labels) else None
+    warnings.warn(
+        f"{def_name!r} writes 2 channels, so on {where} Klotho treats it as "
+        f"a point source: pan is pinned to -1 on every voice that does not "
+        f"set it, and each voice sounds from the one speaker it names. This "
+        f"voice at speaker {speaker!r} SETS pan={pfields.get('pan')!r}, "
+        f"which is kept -- so it also sounds from speaker {beside!r}, the "
+        f"next lane up. Set pan=-1 (or drop pan) for a point source, or "
+        f"keep it to pan between the two. Warned once per def.",
+        UserWarning, stacklevel=3)
+
+
+def _apply_spatial_routing(score, events, provenance=None) -> None:
     """Resolve every event's ``speaker`` label to a bus lane, in place.
 
     One pass, after both lowering paths have stamped their final ``group``,
@@ -833,10 +900,19 @@ def _apply_spatial_routing(score, events) -> None:
     and an engine mfield cannot change on a live node, so they inherit
     their head's lane rather than resolving one of their own -- which is
     also what stops a slur from walking across the array mid-note.
-    """
-    from klotho.thetos.instruments._shared import ss_synth_channels
 
-    # id -> (speaker, lane, defName, outs) for every spawned node.
+    This is also where the point-source rule lives (:func:`_pin_point_source`),
+    because it is the one pass that knows BOTH the track's array and the
+    def's width, and every entry point -- ``play(score)``, ``plot(score)``,
+    ``Score.write`` -- comes through it.  ``provenance`` is the lowering's
+    authored-pfield side table; see :func:`_lower_score_uc`.
+    """
+    from klotho.thetos.instruments._shared import (
+        load_ss_manifest, ss_synth_channels,
+    )
+    manifest = load_ss_manifest()
+
+    # id -> (speaker, lane, defName, outs, pinnable, labels) per spawned node.
     heads: dict = {}
     for event in events:
         if event.get('type') != 'new':
@@ -879,8 +955,13 @@ def _apply_spatial_routing(score, events) -> None:
         if outs == 1 and 'pan' in (event.get('pfields') or {}):
             raise _refuse_pan_on_point_source(def_name, group, speaker)
 
+        pinnable = outs == 2 and 'pan' in (manifest.get(def_name) or {})
+        if pinnable:
+            _pin_point_source(event, provenance, def_name, group, speaker,
+                              labels, lane)
+
         event['speakerLane'] = lane
-        heads[event['id']] = (speaker, lane, def_name, outs)
+        heads[event['id']] = (speaker, lane, def_name, outs, pinnable, labels)
 
     for event in events:
         if event.get('type') == 'new':
@@ -888,10 +969,14 @@ def _apply_spatial_routing(score, events) -> None:
         head = heads.get(event.get('id'))
         if head is None:
             continue
-        speaker, lane, def_name, outs = head
+        speaker, lane, def_name, outs, pinnable, labels = head
         if outs == 1 and 'pan' in (event.get('pfields') or {}):
             raise _refuse_pan_on_point_source(
                 def_name, event.get('group', 'default'), speaker)
+        if pinnable and 'pan' in (event.get('pfields') or {}):
+            _pin_point_source(event, provenance, def_name,
+                              event.get('group', 'default'), speaker,
+                              labels, lane)
         event['speaker'] = speaker
         event['speakerLane'] = lane
 
@@ -1354,7 +1439,7 @@ def _collect_control_descriptors(uc, node_to_event_ids, id_map=None):
     return control_descriptors
 
 
-def _lower_score_uc(uc, track_override, animation=False):
+def _lower_score_uc(uc, track_override, animation=False, provenance=None):
     """Lower one UC to SC events + collect per-envelope targets.
 
     Returns a tuple ``(events, control_descriptors)`` where each event
@@ -1366,6 +1451,11 @@ def _lower_score_uc(uc, track_override, animation=False):
     With ``animation=True`` the lowering stamps per-leaf ``_stepIndex``
     metadata and keeps ``__rest__`` events (they carry step indices too);
     absolute times are preserved either way.
+
+    ``provenance`` is the assembly's authored-pfield side table (see
+    ``_sc_assembly.lower_compositional_ir_to_sc_assembly``); it is keyed
+    by event-dict identity, and the dicts the assembly built are the very
+    ones appended here, so the keys stay valid for the routing pass.
     """
     from klotho.utils.playback._sc_assembly import (
         lower_compositional_ir_to_sc_assembly,
@@ -1380,6 +1470,7 @@ def _lower_score_uc(uc, track_override, animation=False):
         normalize_sc_pfields=False,
         sort_output=True,
         return_node_map=True,
+        provenance=provenance,
     )
 
     id_map: dict[str, str] = {}
@@ -1434,7 +1525,7 @@ def _event_fyi(tag, message):
     print(f"Klotho FYI: {message}")
 
 
-def _lower_score_event(item):
+def _lower_score_event(item, provenance=None):
     """Lower one standalone Event item to SC events.
 
     Emits one ``new`` per voice (a tuple pfield expands to simultaneous
@@ -1442,6 +1533,12 @@ def _lower_score_event(item):
     ``set`` / ``release`` messages, each targeting the per-voice ids
     minted here.  Ids are regenerated per lowering call, matching
     :func:`_lower_score_uc`.
+
+    ``provenance`` (see :func:`_lower_score_uc`) is filled here too: on a
+    loose Event the authored pfields are simply the ones the composer
+    passed -- ``Event(pfields=...)`` / ``Score.new(**pfields)`` for the
+    ``new``, and ``Score.set(...)`` for each ``set`` -- as opposed to the
+    instrument's defaults merged beneath them.
     """
     from types import SimpleNamespace
 
@@ -1568,6 +1665,8 @@ def _lower_score_event(item):
         if injected_key is not None:
             new_event["_timelinePfields"] = [injected_key]
         _attach_poly_meta(new_event, voice)
+        if provenance is not None:
+            provenance[id(new_event)] = frozenset(user_pf)
         events.append(new_event)
 
     voice_count = len(voice_ids)
@@ -1601,13 +1700,16 @@ def _lower_score_event(item):
                     pf[key] = value
             pf = coerce_sc_pfield_values(pf)
             _warn_unknown_pfields(def_name, pf, manifest)
-            events.append({
+            set_event = {
                 "type": "set",
                 "id": uid,
                 "start": set_start,
                 "pfields": pf,
                 "group": group,
-            })
+            }
+            if provenance is not None:
+                provenance[id(set_event)] = frozenset(pf)
+            events.append(set_event)
 
     if release_time is not None:
         ungated_defs = sorted({d for _, gated, d in voice_gating if not gated})
@@ -1678,6 +1780,9 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
 
     all_events: list[dict] = []
     control_descriptors: list[dict] = []
+    # Authored-pfield side table for the point-source rule; see
+    # _sc_assembly._PROVENANCE_KEYS.  Never enters the payload.
+    provenance: dict = {}
 
     items = list(score.items())
     pre_shift = 0.0
@@ -1693,10 +1798,11 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
 
         for item in items:
             if isinstance(item.unit, Event):
-                all_events.extend(_lower_score_event(item))
+                all_events.extend(_lower_score_event(item, provenance))
                 continue
             for uc in _iter_ucs(item.unit):
-                uc_events, uc_ctrl = _lower_score_uc(uc, item.track)
+                uc_events, uc_ctrl = _lower_score_uc(uc, item.track,
+                                                     provenance=provenance)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
     finally:
@@ -1710,7 +1816,7 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
 
     # Once, after every item has stamped its final `group` -- that is the
     # first moment an event's track, and so its speaker array, is settled.
-    _apply_spatial_routing(score, all_events)
+    _apply_spatial_routing(score, all_events, provenance)
 
     if start_time is not None and all_events:
         shift = float(start_time) - all_events[0]["start"]
@@ -1813,15 +1919,12 @@ def scale_payload_times(events, descriptors, time_scale):
     return scaled_events, scaled_descriptors
 
 
-def _payload_sample_assets(events):
-    """Sample assets referenced by ``buf*`` pfields, keyed by name.
+def referenced_sample_names(events) -> list:
+    """Sorted names of every sample a ``buf*`` pfield refers to.
 
-    Same discovery rule as ``SuperSonicEngine._needed_samples``; used by
-    the animated plot(score) payload, which travels as JSON.
+    Same discovery rule as ``SuperSonicEngine._needed_samples``: a string
+    value under a key beginning ``buf`` is a symbolic sample name.
     """
-    from klotho.utils.playback.supersonic.samples import (
-        sample_info, sample_bytes_b64,
-    )
     names = set()
     for ev in events:
         pfields = ev.get("pfields")
@@ -1830,11 +1933,80 @@ def _payload_sample_assets(events):
         for key, val in pfields.items():
             if isinstance(val, str) and key.startswith('buf'):
                 names.add(val)
+    return sorted(names)
+
+
+def _payload_sample_assets(events):
+    """Sample assets referenced by ``buf*`` pfields, keyed by name.
+
+    Used by the animated plot(score) payload, which travels as JSON.
+    """
+    from klotho.utils.playback.supersonic.samples import (
+        sample_info, sample_bytes_b64,
+    )
     return {
         name: {"b64": sample_bytes_b64(name),
                "channels": sample_info(name)["channels"]}
-        for name in sorted(names)
+        for name in referenced_sample_names(events)
     }
+
+
+def native_player_meta(events, meta, block_size) -> dict:
+    """The ``meta`` keys a NATIVE consumer of ``Score.write`` needs.
+
+    ``Score.write`` serializes the same payload ``play(score)`` auditions,
+    so everything spatial is already there.  What the browser gets through
+    other channels and a file cannot carry otherwise:
+
+    ``blockSize``
+        The control-envelope block size (the browser reads it from
+        ``control_data``, which the file does not include).
+    ``defNames``
+        Every defName the file uses -- ``new`` events and insert chains --
+        sorted, so the player can preflight its ``.scsyndef`` directory
+        and refuse a missing def instead of ``Synth``-ing nothing in
+        silence.  ``__rest__`` markers are not defs and are excluded.
+    ``defs``
+        ``{defName: {kind, gate, ins, outs}}`` from the registry: ``gate``
+        says whether ``releaseAfter`` can become ``/n_set gate 0`` on this
+        def (``None`` when the def is not in the manifest and nothing is
+        known); ``ins``/``outs`` are the recorded bus widths (``None`` when
+        unrecorded), ``kind`` is ``inst``/``fx``/``infra``.
+
+    Added by ``Score.write`` and NOT by the converter: the ``play(score)``
+    payload is pinned by the parity oracles and must not move for a key
+    only a file reader needs.
+    """
+    from klotho.thetos.instruments._shared import (
+        load_ss_manifest, ss_synth_channels, ss_synth_kind,
+    )
+    names = set()
+    for ev in events:
+        if ev.get("type") != "new":
+            continue
+        def_name = ev.get("defName")
+        if def_name and def_name != "__rest__":
+            names.add(def_name)
+    for chain in (meta.get("inserts") or {}).values():
+        for ins in chain:
+            def_name = ins.get("defName")
+            if def_name:
+                names.add(def_name)
+    def_names = sorted(names)
+
+    manifest = load_ss_manifest()
+    defs = {}
+    for def_name in def_names:
+        controls = manifest.get(def_name)
+        ins, outs = ss_synth_channels(def_name)
+        defs[def_name] = {
+            "kind": ss_synth_kind(def_name),
+            "gate": (None if controls is None else 'gate' in controls),
+            "ins": ins,
+            "outs": outs,
+        }
+    return {"blockSize": int(block_size), "defNames": def_names,
+            "defs": defs}
 
 
 def convert_score_to_sc_animation_events(score) -> dict:
@@ -1866,6 +2038,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
     all_events: list[dict] = []
     control_descriptors: list[dict] = []
     step_offset = 0
+    provenance: dict = {}   # as in convert_score_to_sc_events
 
     items = list(score.items())
     pre_shift = 0.0
@@ -1881,7 +2054,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
 
         for item in items:
             if isinstance(item.unit, Event):
-                ev_list = _lower_score_event(item)
+                ev_list = _lower_score_event(item, provenance)
                 leader_marked = False
                 for ev in ev_list:
                     ev["_stepIndex"] = step_offset
@@ -1893,7 +2066,8 @@ def convert_score_to_sc_animation_events(score) -> dict:
                 continue
             for uc in _iter_ucs(item.unit):
                 uc_events, uc_ctrl = _lower_score_uc(uc, item.track,
-                                                     animation=True)
+                                                     animation=True,
+                                                     provenance=provenance)
                 _shift_sc_step_indices(uc_events, step_offset)
                 step_offset += len(uc._rt.leaf_nodes)
                 all_events.extend(uc_events)
@@ -1911,7 +2085,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
     # plot(score).play() must sound identical to play(score); without this
     # the animated payload would carry a speaker LABEL and no lane, and
     # every voice would land on lane 0 of its track.
-    _apply_spatial_routing(score, all_events)
+    _apply_spatial_routing(score, all_events, provenance)
 
     from klotho.utils.playback._sc_validate import validate_sc_events
     validate_sc_events(all_events, animation=True)

@@ -342,6 +342,16 @@ def _is_insert_instrument(instrument):
     return isinstance(instrument, Effect)
 
 
+#: Pfields whose AUTHORSHIP a downstream rule needs to know.  The payload
+#: cannot say it: an instrument's default and an authored value of the same
+#: number are the same key in the same dict (the AUD-49 problem, one field
+#: over).  So lowering, the only layer that knows, records it on request --
+#: in a side table, never in the payload, which keeps every non-spatial
+#: payload byte-identical.  ``pan`` is here for the point-source rule in
+#: ``converters._apply_spatial_routing``.
+_PROVENANCE_KEYS = frozenset({'pan'})
+
+
 def lower_compositional_ir_to_sc_assembly(
     obj,
     extra_pfields=None,
@@ -353,8 +363,32 @@ def lower_compositional_ir_to_sc_assembly(
     return_node_map=False,
     stamp_nodes=False,
     include_ungated_release=None,  # deprecated no-op; lifecycle-release emission moved to schedulers
+    provenance=None,
 ):
+    """Lower a UC's compositional IR to the SC assembly event list.
+
+    ``provenance``, when a dict is given, is filled with
+    ``id(event_dict) -> frozenset(keys)`` for every ``new``/``set`` event
+    emitted from a leaf: the subset of :data:`_PROVENANCE_KEYS` present in
+    that event's pfields that the composer AUTHORED on the node (an
+    override at the node or an ancestor, an envelope bake, a Bind) rather
+    than inherited from the instrument's defaults.  Keyed by identity
+    because the dicts flow unchanged to the converter; nothing is added to
+    the event itself.
+    """
     events = []
+
+    def _note_provenance(evdict, ir_event):
+        if provenance is None:
+            return
+        pfields = evdict.get("pfields") or {}
+        getter = getattr(ir_event, 'get_pfield', None)
+        if getter is None:
+            provenance[id(evdict)] = frozenset()
+            return
+        provenance[id(evdict)] = frozenset(
+            k for k in pfields
+            if k in _PROVENANCE_KEYS and getter(k) is not None)
     node_to_event_ids = {}
     uid_first_start: dict = {}
     last_event_index_by_uid: dict = {}
@@ -525,6 +559,7 @@ def lower_compositional_ir_to_sc_assembly(
                     "pfields": merged_pfields,
                 }
                 events.append(_attach_poly_meta(set_event, voice_event))
+                _note_provenance(set_event, event)
                 _record(event.node_id, instrument.uid, 0.0)
             continue
 
@@ -692,6 +727,7 @@ def lower_compositional_ir_to_sc_assembly(
                 if timeline_tag:
                     new_event["_timelinePfields"] = timeline_tag
                 events.append(_attach_poly_meta(new_event, voice_event))
+                _note_provenance(new_event, event)
                 _track_event(slur_uid)
                 while len(active_uids) <= voice_index:
                     active_uids.append(None)
@@ -734,6 +770,7 @@ def lower_compositional_ir_to_sc_assembly(
                     if timeline_tag:
                         set_event["_timelinePfields"] = timeline_tag
                     events.append(_attach_poly_meta(set_event, voice_event))
+                    _note_provenance(set_event, event)
                     _track_event(target_uid)
                     _record(event.node_id, target_uid, voice_start)
                 else:
@@ -757,6 +794,7 @@ def lower_compositional_ir_to_sc_assembly(
                     if timeline_tag:
                         new_event["_timelinePfields"] = timeline_tag
                     events.append(_attach_poly_meta(new_event, voice_event))
+                    _note_provenance(new_event, event)
                     _track_event(slur_uid)
                     while len(active_uids) <= voice_index:
                         active_uids.append(None)
@@ -782,6 +820,7 @@ def lower_compositional_ir_to_sc_assembly(
             if timeline_tag:
                 new_event["_timelinePfields"] = timeline_tag
             events.append(_attach_poly_meta(new_event, voice_event))
+            _note_provenance(new_event, event)
             _track_event(uid)
             _record(event.node_id, uid, voice_start)
 
