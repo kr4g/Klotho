@@ -24,8 +24,10 @@ refusing it would remove working behaviour rather than guard a defect.
 **RT-30, the TemporalUnit door.** ``UT(tempus='6/8', prolatio=())`` reported
 ``.duration == 6.0`` while its single event ran ``36.0`` seconds -- six times
 longer, the tempus numerator. An empty ``S`` builds a tree with only a root, so
-the root is its own single event and carries ``Meas.numerator * span`` as its
-metric duration instead of the measure.
+the root was its own single event, and the evaluator multiplied its duration by
+its own proportion (``Meas.numerator * span``) a second time. F19 corrected the
+evaluator, so a leafless root now lasts exactly the tempus; the refusal stands
+under ruling R19, because a root with nothing in it is not a rhythm.
 
 Only the TOP-LEVEL empty tuple is refused. A NESTED empty group is legitimate
 and is real emitted data -- ``(1, (1, ()))`` gives durations summing to 1, and
@@ -109,11 +111,17 @@ class TestEmptyProlatioRefused:
         assert 'prolatio' in message
         assert 'empty' in message
 
-    def test_the_message_names_the_factor_and_the_way_out(self):
+    def test_the_message_gives_the_r19_reason_and_the_way_out(self):
+        """The reason is ruling R19's: a root with nothing in it is not a
+        rhythm. The message used to give a factor instead ("runs 6x longer
+        than the unit reports"), which F19 made false: a leafless root now
+        lasts exactly the tempus (see test_overnight_t11b_...)."""
         with pytest.raises(ValueError) as excinfo:
             TemporalUnit(tempus='6/8', prolatio=())
         message = str(excinfo.value)
-        assert '6x' in message      # the tempus numerator, the real factor
+        assert 'not a rhythm' in message
+        assert 'R19' in message
+        assert 'longer' not in message      # no factor claim survives F19
         assert "'d'" in message
 
     def test_uc_delegates_the_guard(self):

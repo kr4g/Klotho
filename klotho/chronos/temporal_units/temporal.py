@@ -942,8 +942,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         The subdivision specification. A tuple gives explicit proportions;
         a string selects a preset (``'d'`` = duration, ``'r'`` = rest,
         ``'p'`` = pulse). The tuple may not be EMPTY at the top level — an
-        empty prolatio has no leaves, so the root becomes its own event and
-        reports the tempus numerator as its duration. A nested empty group
+        empty prolatio leaves the root with nothing in it, which is not a
+        rhythm (ruling R19). A nested empty group
         (``(1, (1, ()))``) is fine. Default is ``'d'``.
     beat : Fraction, int, float, str, or None, optional
         The beat reference for tempo calculation. When None, defaults to
@@ -1553,10 +1553,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         match prolatio:
             case tuple():
                 # RT-30, the TemporalUnit door. A TOP-LEVEL empty tuple builds
-                # a tree with only a root, so the root is its own single event
-                # and carries `Meas.numerator * span` as its metric duration
-                # instead of the measure: UT(tempus='6/8', prolatio=()) reported
-                # .duration == 6.0 while its one event ran 36.0 seconds. The
+                # a tree with only a root, which is not a rhythm, so ruling R19
+                # refuses it. (Before F19 the root's one event also ran
+                # `Meas.numerator` times too long -- UT(tempus='6/8',
+                # prolatio=()) reported .duration == 6.0 while its event ran
+                # 36.0 s; F19 corrected the evaluator, the refusal stands.) The
                 # RhythmTree constructor refuses this too, but in its own
                 # `subdivisions` vocabulary -- a UT caller who wrote `prolatio`
                 # is owed a message about `prolatio`.
@@ -1568,8 +1569,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                 if not prolatio:
                     raise ValueError(
                         "prolatio cannot be an empty tuple -- an empty "
-                        "prolatio builds a unit whose single event runs "
-                        f"{tempus._numerator}x longer than the unit reports. "
+                        "prolatio leaves the unit's root with nothing in it, "
+                        "which is not a rhythm (ruling R19). "
                         "Pass 'd' for one undivided event, or (1,), or 'r' "
                         "for a rest. (A nested empty group -- the (1, ()) "
                         "pair inside (1, (1, ())) -- is still accepted.)"

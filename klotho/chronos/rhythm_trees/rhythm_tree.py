@@ -388,10 +388,9 @@ class RhythmTree(Tree):
         if not casted:
             raise ValueError(
                 "subdivisions cannot be empty -- an empty S builds a tree "
-                "with no leaves, whose single event is the root itself and "
-                "reports the measure's numerator as its duration (4/4 -> 4 "
-                "whole notes, not one bar). Pass (1,) for an undivided "
-                "measure. A nested empty group -- the (1, ()) pair inside "
+                "whose root has nothing in it, which is not a rhythm (ruling "
+                "R19). Pass (1,) for an undivided measure: one event filling "
+                "the bar. A nested empty group -- the (1, ()) pair inside "
                 "(1, (1, ())) -- is still accepted."
             )
         super().__init__(Meas(meas).numerator * span, casted)
@@ -549,11 +548,10 @@ class RhythmTree(Tree):
           emit both. **This validator still accepts ``()`` because it
           recurses**, and a NESTED empty group is correct and is emitted
           data. The TOP-LEVEL empty is refused one level up, in
-          :meth:`__init__` (RT-30): it builds a tree with only the root,
-          whose single event reports the measure's numerator as its
-          duration. Scoping that refusal here instead would break
-          ``decompose``, whose asymmetric fixture really does carry
-          ``(1, ())`` pairs;
+          :meth:`__init__` (RT-30, ruling R19): it builds a tree with only
+          the root, which is not a rhythm. Scoping that refusal here
+          instead would break ``decompose``, whose asymmetric fixture
+          really does carry ``(1, ())`` pairs;
         - whole-valued floats -- these are the tie markers ``_evaluate``
           writes and re-reads, so ``2.0`` is data, not a typo;
         - negative values -- rests;
@@ -855,6 +853,10 @@ class RhythmTree(Tree):
                 leaf_onset_acc[0] += abs(ratio)
 
         def _process_subtree(node, parent_ratio):
+            # ``parent_ratio`` is the duration NODE ITSELF fills: the
+            # Tempus for the root, the stored metric_duration for a scoped
+            # start, and the share _process_child computed for a recursive
+            # call. Its children divide it.
             node_data = self._rx[node]
             if 'meta' in node_data:
                 node_data['proportion'] = node_data.get('proportion', 1) * node_data['meta']['span']
@@ -867,7 +869,17 @@ class RhythmTree(Tree):
             self._rx[node]['proportion'] = float(label_value) if is_tied else label_value
             children = list(self.successors(node))
             if not children:
-                ratio = Fraction(label_value) * parent_ratio
+                # F19 / RT-30. Reached only when the evaluation STARTS at a
+                # node with no children (_process_child recurses only into
+                # nodes that have some), so the node's duration is already
+                # ``parent_ratio`` and its proportion has been spent. This
+                # used to multiply by the proportion again: an emptied
+                # nested group (4 (1 (2 ()) 1)) read 1/4 1 1/4, a bar of
+                # 3/2, and a bare 4/4 root read 4 whole notes. The sign
+                # follows the proportion, as in _process_child.
+                ratio = abs(Fraction(parent_ratio))
+                if label_value < 0:
+                    ratio = -ratio
                 self._rx[node]['metric_duration'] = ratio
                 self._rx[node]['metric_onset'] = leaf_onset_acc[0]
                 leaf_onset_acc[0] += abs(ratio)
@@ -1353,8 +1365,9 @@ class RhythmTree(Tree):
         Docket RT-26, under PROVISIONAL ruling ON-6 (awaiting Ryan). A root
         with no children reports itself as the only leaf, and its one
         "event" lasts the whole Tempus: a 4/4 bar stripped this way read
-        ``durations == (4,)``, four whole notes, which is neither a rhythm
-        nor a rest. The constructor refuses that shape (``subdivisions=()``
+        ``durations == (4,)``, four whole notes, until F19 corrected the
+        evaluator to one whole note. Either way it is neither a rhythm nor
+        a rest. The constructor refuses that shape (``subdivisions=()``
         raises) and :meth:`extract` refuses to reach it, so a removal verb
         that produced it was a back door.
 
