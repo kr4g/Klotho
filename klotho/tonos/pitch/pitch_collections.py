@@ -23,6 +23,11 @@ def _interval_to_shift(interval):
         return 'cents', float(interval.magnitude)
     if isinstance(interval, Ratio):
         mag = interval.magnitude
+        # Ratio stores its magnitude as a 0-d numpy object array holding a
+        # Fraction; Fraction() cannot read the array, so unwrap the scalar
+        # first (the same move Ratio.numerator makes).
+        if hasattr(mag, 'item'):
+            mag = mag.item()
         return 'ratio', mag if isinstance(mag, Fraction) else Fraction(mag)
     return 'ratio', Fraction(interval)
 
@@ -152,8 +157,9 @@ def _convert_degree(value: Union[float, Fraction, int, str]) -> Union[float, Fra
     Parameters
     ----------
     value : float, Fraction, int, or str
-        The degree value to convert. Strings containing ``'/'`` are
-        interpreted as fractions.
+        The degree value to convert. Strings containing ``'/'`` and
+        integer-looking strings (``'3'``) are exact fractions, the same as
+        the ``int`` they spell; any other string (``'701.955'``) is a float.
 
     Returns
     -------
@@ -173,6 +179,14 @@ def _convert_degree(value: Union[float, Fraction, int, str]) -> Union[float, Fra
         return Fraction(value, 1)
     if isinstance(value, str) and '/' in value:
         return Fraction(value)
+    if isinstance(value, str):
+        # '3' spells the same number as 3, so it gets the same exact type.
+        # Reading it as a float used to turn the whole collection float in
+        # Scale/Chord/Voicing, while equave_reduce('3') stayed exact.
+        try:
+            return Fraction(int(value), 1)
+        except ValueError:
+            pass
     try:
         return float(value)
     except ValueError:
@@ -808,7 +822,9 @@ class AbsolutePitchCollection(PitchCollectionBase):
 
     Intervals are derived from successive pitch frequencies rather than
     stored directly. Supports equave-cyclic indexing when an equave is
-    provided.
+    provided: index ``len(coll)`` is the first pitch one equave up, and
+    index ``-1`` the last pitch one equave down, as in
+    :class:`RelativePitchCollection`.
 
     Parameters
     ----------
@@ -987,8 +1003,21 @@ class AbsolutePitchCollection(PitchCollectionBase):
             size = len(self)
             if size == 0:
                 raise IndexError("Cannot index an empty collection")
-            _, wrapped_index = index // size, index % size
-            return self._pitches[wrapped_index]
+            equave_shift, wrapped_index = divmod(index, size)
+            pitch = self._pitches[wrapped_index]
+            if equave_shift == 0:
+                return pitch
+            # The quotient IS the register: index ``size`` is the first
+            # member one equave up, index -1 the last member one equave
+            # down -- the same meaning RelativePitchCollection gives it.
+            factor = Fraction(self._equave) ** equave_shift
+            freq = pitch.freq * float(factor)
+            if self._reference_pitch is not None:
+                # partial is defined as freq / reference freq (see __init__)
+                partial = pitch.partial * float(factor)
+            else:
+                partial = pitch.partial
+            return Pitch._from_exact_freq(freq, partial)
         return self._pitches[index]
 
     def _getitem_slice(self, index: slice):
