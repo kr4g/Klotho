@@ -41,10 +41,13 @@ to the numbers. Measured 2026-09-01::
 
 ``Scale`` and ``Chord`` now price the reduction before running any of it
 (``check_reduction_cost``), so a near-unison equave refuses immediately in
-both modes. STILL OPEN: ``equave_reduce``, ``reduce_interval``,
-``reduce_interval_relative`` and ``ToneLattice._custom_equave_reduce`` are
-reachable directly and still carry only the ``> 1`` guard, so calling them
-with a near-unison equave still hangs.
+both modes. ``equave_reduce``, ``reduce_interval`` and
+``reduce_interval_relative`` now count their equave steps directly and refuse
+a walk too large to build exactly; ``reduce_freq`` counts its float steps
+first and refuses more than a million (OPS-29; see
+``test_overnight_t13r2_equave_reduce_terminates.py``). STILL OPEN:
+``ToneLattice._custom_equave_reduce`` is reachable directly and still carries
+only the ``> 1`` guard, so calling it with a near-unison equave still hangs.
 
 The cost guard also fixes a second symptom that is worse than a hang, because
 nothing looks wrong until someone prints the result. On HEAD::
