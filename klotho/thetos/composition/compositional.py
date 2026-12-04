@@ -4202,16 +4202,6 @@ class CompositionalUnit(TemporalUnit):
         leaf_order = list(self._rt.leaf_nodes)
         leaf_index = {leaf: i for i, leaf in enumerate(leaf_order)}
         current_leaves = set(leaf_order)
-        # the leaves this edit placed, and the tie heads before it, when it
-        # can say (see ``CompositionalTree._announce_leaf_surface_change``);
-        # None otherwise
-        placed = getattr(self._rt, '_leaf_surface_placed', None)
-        tails_before = {}
-        if placed is not None:
-            heads_before = getattr(self._rt, '_leaf_surface_heads_before',
-                                   None) or {}
-            for continuation, head in heads_before.items():
-                tails_before.setdefault(head, []).append(continuation)
 
         # PASS 1 -- resolve members. Absence from the mapping is death;
         # a survivor that is no longer a leaf is absorbed into what it grew.
@@ -4284,15 +4274,13 @@ class CompositionalUnit(TemporalUnit):
             # legato off an unmoved slurred note, or deleted the slur
             # (review of SLUR-A2, measured on 1, 3~5, 6, 7 with 3 moved into
             # 6: (3, 7) instead of (1, 2, 3, 7)).
-            eligible = None
-            if placed is not None:
-                authored = self._slur_specs[slur_id]['leaf_nodes']
-                eligible = set(placed).union(authored)
-                for head in authored:
-                    eligible.update(tails_before.get(head, ()))
+            #
+            # ``_growth_eligible`` is the ONE definition of this; the
+            # control-envelope half asks the same question of the same edit.
             kept = self._absorb_leaves_grown_inside(
                 [n for n in kept if n in leaf_index], leaf_index,
-                eligible=eligible)
+                eligible=self._growth_eligible(
+                    self._slur_specs[slur_id]['leaf_nodes']))
             # Tie groups are atomic for slur membership (07_TIES_CHARTER
             # sect 8): a continuation is part of the head's sound and can
             # never be a member. ``apply_slur`` snaps; this heal never did,
@@ -4354,6 +4342,40 @@ class CompositionalUnit(TemporalUnit):
                 f"remain ({dissolved} slur{'s' if dissolved > 1 else ''})",
                 RuntimeWarning, stacklevel=3
             )
+
+    def _growth_eligible(self, authored):
+        """The notes an edit may hand an overlay as growth, or ``None``.
+
+        ``None`` unless the edit said what it placed -- today only
+        ``move_subtree`` does (see
+        ``CompositionalTree._announce_leaf_surface_change``). Otherwise the
+        notes it placed, the notes the overlay held before it (``authored``,
+        its pre-edit members), and the tie tails of those as the surface
+        stood before the edit: "already under this overlay" is the half a
+        set of placed leaves cannot say.
+
+        Shared by BOTH overlays, because ruling R87 bounds both by the same
+        thing: self-repair may take in what grew inside the range and follow
+        what moved, never a note the composer saw and left out. Before the
+        envelope half asked this, a move that carried two of an envelope's
+        notes past one it did not cover took that note in and overwrote its
+        value -- measured: envelope on (1, 3, 4, 5) with 3 and 4 under node
+        2, ``move_subtree(2, 7)``, stored (1, 5, 6, 3, 4) and note 6's amp
+        went 0.1 -> 0.5, while the slur over the same notes split around it
+        (F32).
+        """
+        placed = getattr(self._rt, '_leaf_surface_placed', None)
+        if placed is None:
+            return None
+        heads_before = getattr(self._rt, '_leaf_surface_heads_before',
+                               None) or {}
+        authored = tuple(authored or ())
+        eligible = set(placed).union(authored)
+        authored_set = set(authored)
+        eligible.update(continuation
+                        for continuation, head in heads_before.items()
+                        if head in authored_set)
+        return eligible
 
     def _absorb_leaves_grown_inside(self, members, leaf_index, eligible=None):
         """Take in a leaf that appeared INSIDE music this overlay covers.
@@ -4514,10 +4536,11 @@ class CompositionalUnit(TemporalUnit):
         # nodes -- so the one verb that can say what it placed says it
         # through ``eligible``: ``move_subtree``, which reorders leaves that
         # already existed and is therefore the verb that can leave a note
-        # the composer did not select BETWEEN members (SLUR-A2). Only the
-        # slur half passes it today. The growth verbs still pass nothing,
-        # so closing ABSORB-1 still means giving the seam the pre-edit leaf
-        # surface for them, which is its own chunk.
+        # the composer did not select BETWEEN members (SLUR-A2). Both halves
+        # pass it, through ``_growth_eligible`` (the envelope half since F32).
+        # The growth verbs still pass nothing, so closing ABSORB-1 still
+        # means giving the seam the pre-edit leaf surface for them, which is
+        # its own chunk.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -4696,16 +4719,30 @@ class CompositionalUnit(TemporalUnit):
             #
             # Ryan ruled that sequential and one-shot growth may diverge. He
             # did not rule that two overlays may heal the same edit
-            # differently, and neither reading licenses an unauthorable spec.
+            # differently, and neither reading licenses a hole where music
+            # GREW inside the span. (A hole where a note the composer left
+            # out sits is a different case, below.)
             #
-            # One edit still does: ``move_subtree``. The slur half passes the
-            # move's placement as ``eligible`` and this half does not, so a
-            # note a move leaves inside the span stays under the envelope
-            # while the slur refuses it (row scenario: slur (1, 5) + (3, 4),
-            # subset (1, 5, 6, 3, 4)). Passing it here would store a gap
-            # ``apply_envelope`` refuses to author, so the choice -- gap,
-            # split, or admit -- is open (review of SLUR-A2, finding NF3).
-            moved = self._absorb_leaves_grown_inside(moved, leaf_index)
+            # ``move_subtree`` is the edit that can leave a note the composer
+            # left OUT between notes they selected, and this half used to
+            # admit it while the slur half refused it (SLUR-A2 review, NF3).
+            # Ruling R87 settles the admit: self-repair never takes in tree
+            # the overlay was never drawn over (F32). Measured before: envelope
+            # on (1, 3, 4, 5), ``move_subtree(2, 7)``, subset (1, 5, 6, 3, 4)
+            # and note 6's amp overwritten 0.1 -> 0.5.
+            #
+            # So the envelope keeps its own notes and leaves 6 uncovered: the
+            # subset is (1, 5, 3, 4), a gap ``apply_envelope`` would not author
+            # but which this half ALREADY stores for every other leaf it does
+            # not cover inside its span -- a note ``insert_child`` or
+            # ``uc._rt.insert`` lands between members, and a member
+            # ``make_rest`` silences, each leave one. The values are the ones
+            # a split into (1, 5) and (3, 4) would bake, since a split's curve
+            # windows come from the same onsets; the gap keeps the one handle
+            # ``apply_envelope`` returned naming the whole gesture.
+            moved = self._absorb_leaves_grown_inside(
+                moved, leaf_index,
+                eligible=self._growth_eligible(desc["leaf_subset"]))
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
             moved.sort(key=leaf_index.__getitem__)
