@@ -1,4 +1,5 @@
 from .frequency_conversion import pitchclass_to_freq, freq_to_pitchclass
+from .interval_normalization import _refuse_degenerate_equave
 from fractions import Fraction
 from typing import Tuple, Union
 
@@ -50,8 +51,11 @@ def first_equave(harmonic: Union[int, float, Fraction], equave: Union[int, float
   """
   Return the first equave register in which a harmonic number appears.
 
-  For example, harmonics 2 and 3 first appear in equave 1 (range 2--4),
-  harmonic 5 first appears in equave 2 (range 4--8), etc.
+  Register ``n`` is the half-open range ``[equave**n, equave**(n+1))``, so an
+  exact power of the equave sits at the bottom of its register. With the
+  octave: harmonic 1 is in equave 0 (range 1--2), harmonics 2 and 3 first
+  appear in equave 1 (range 2--4), harmonics 4 to 7 in equave 2 (range
+  4--8), and so on.
 
   Parameters
   ----------
@@ -67,12 +71,20 @@ def first_equave(harmonic: Union[int, float, Fraction], equave: Union[int, float
   int or None
       The equave register number, or None if not found within
       *max_equave*.
+
+  Raises
+  ------
+  ValueError
+      If *equave* is 1 or less: such an equave has no registers, and the
+      search would never end.
   """
   equave = Fraction(equave)
+  if equave <= 1:
+    raise _refuse_degenerate_equave("first_equave()", equave)
   max_equave = Fraction(max_equave) if max_equave is not None else None
   n_equave = 0
   while max_equave is None or n_equave <= max_equave:
-    if harmonic <= equave ** n_equave:
+    if harmonic < equave ** (n_equave + 1):
       return n_equave
     n_equave += 1
   return None

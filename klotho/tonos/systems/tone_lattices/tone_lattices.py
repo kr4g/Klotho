@@ -9,6 +9,7 @@ from klotho.topos.graphs.lattices import Lattice
 from klotho.tonos.pitch.reference import ReferencePitchAware
 from klotho.utils.algorithms.factors import to_factors
 from klotho.utils.algorithms.exact_solve import precompute_exact_solver, solve_exact
+from klotho.tonos.utils.interval_normalization import _refuse_non_positive
 
 
 class ToneLatticeLookupWarning(RuntimeWarning):
@@ -266,6 +267,8 @@ class ToneLattice(ReferencePitchAware, Lattice):
 
     def _custom_equave_reduce(self, interval: Union[int, float, Fraction, str]) -> Fraction:
         interval = Fraction(interval)
+        if interval <= 0:
+            raise _refuse_non_positive(f'{type(self).__name__}', 'ratio', interval)
         equave = self._equave
         if self._bipolar:
             lower = Fraction(1, 1) / equave
@@ -290,6 +293,8 @@ class ToneLattice(ReferencePitchAware, Lattice):
         they differ by a power of the equave.
         """
         interval = Fraction(interval)
+        if interval <= 0:
+            raise _refuse_non_positive(f'{type(self).__name__}', 'ratio', interval)
         equave = self._equave
         while interval < 1:
             interval *= equave
