@@ -93,6 +93,30 @@ class TemporalMeta(type):
     pass
 
 
+def _check_repeat_count(n, call):
+    """Return *n* as an ``int`` count of copies, or refuse it.
+
+    The one rule for ``repeat(n)`` and for ``append``/``extend``'s
+    ``repeat=`` (AUD-97). *call* is the spelling the refusal quotes.
+
+    Zero is a real count and yields nothing: ``repeat(0)`` is an empty
+    sequence, as ``[x] * 0`` and ``range(0)`` are. A negative count has
+    no reading at all, and Python's list repetition used to turn it into
+    zero without a word -- the passage simply vanished from the score.
+    """
+    if not isinstance(n, numbers.Integral):
+        raise TypeError(
+            f"{call}: the count of copies must be a whole number (int), "
+            f"got {type(n).__name__} {n!r}."
+        )
+    if n < 0:
+        raise ValueError(
+            f"{call}: a count of copies cannot be negative. Zero copies is "
+            f"an empty result; there is no reading of fewer than zero."
+        )
+    return int(n)
+
+
 class _RepeatableTemporal:
     """Provides :meth:`repeat` for temporal objects that can be sequenced.
 
@@ -109,13 +133,24 @@ class _RepeatableTemporal:
         Parameters
         ----------
         n : int
-            Number of repetitions.
+            Number of copies (any ``numbers.Integral``). ``repeat(0)``
+            returns an empty sequence, on purpose: zero copies is a real
+            request, and Python answers it the same way (``[x] * 0``).
 
         Returns
         -------
         TemporalUnitSequence
             A new sequence containing *n* independent copies.
+
+        Raises
+        ------
+        TypeError
+            If *n* is not an integer (``repeat(2.0)``).
+        ValueError
+            If *n* is negative. It used to return an empty sequence, so a
+            count computed below zero deleted the passage silently (AUD-97).
         """
+        n = _check_repeat_count(n, f"repeat({n!r})")
         uts = TemporalUnitSequence()
         uts.extend([self] * n)
         return uts
@@ -1447,7 +1482,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         Parameters
         ----------
         probability : float
-            Probability (0--1) that each eligible leaf becomes a rest.
+            Probability (0--1) that each eligible leaf becomes a rest. 0
+            rests nothing; 1 rests every eligible leaf.
         node : int, list of int, or None, optional
             Restrict to leaves under this node (or nodes). When None,
             all leaves are candidates. Default is None.
@@ -1455,7 +1491,43 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
             Seed for reproducible sparsification (anything accepted by
             ``numpy.random.default_rng``). When None (default), draws
             from the global numpy random stream.
+
+        Raises
+        ------
+        ValueError
+            If *probability* is outside ``[0, 1]`` or is NaN, before any
+            leaf is touched. ``sparsify(37.5)`` -- a percentage, the
+            plausible slip -- used to rest every leaf without a word, and a
+            NaN or negative value silently rested none (AUD-89). The
+            message reads a value from 2 to 100 as a percentage; a value
+            just above 1 is more likely floating-point overshoot of 1, and
+            is told to clamp rather than to divide by 100.
         """
+        # `not (0 <= p <= 1)` rather than `p < 0 or p > 1`: NaN fails every
+        # comparison, so only this form refuses it.
+        if not (0 <= probability <= 1):
+            if 1 < probability < 2:
+                # Not a plausible percentage: (0.1 + 0.2) / 0.3 is
+                # 1.0000000000000002, and "pass 0.01" would rest nothing
+                # where the caller meant every leaf.
+                raise ValueError(
+                    f"sparsify({probability!r}): the probability must be "
+                    f"between 0 and 1, and {probability!r} is above 1. If it "
+                    f"came from arithmetic meant to give 1 (floating-point "
+                    f"rounding can overshoot), clamp it with min(p, 1) -- 1 "
+                    f"rests every eligible leaf."
+                )
+            if 2 <= probability <= 100:
+                raise ValueError(
+                    f"sparsify({probability!r}): the probability is a fraction "
+                    f"from 0 to 1, so {probability!r} would rest every leaf. "
+                    f"{float(probability):g} looks like a percentage; pass "
+                    f"{float(probability) / 100:g}."
+                )
+            raise ValueError(
+                f"sparsify({probability!r}): the probability must be between "
+                f"0 and 1 -- 0 rests nothing, 1 rests every eligible leaf."
+            )
         import numpy as _np
         rng = _np.random if seed is None else _np.random.default_rng(seed)
         if node is None:
@@ -1803,7 +1875,10 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
             ``np.int64(3)`` too -- AUD-95). ``ut * 3`` has two honest
             readings -- three copies (Python's sequence convention, and
             :meth:`repeat` ships it) or three times as long (arithmetic) --
-            so Klotho refuses to guess and names both.
+            so Klotho refuses to guess and names both. For zero only the
+            copies reading exists, so the message names ``ut.repeat(0)``
+            alone; for a negative integer neither exists, and it names
+            no spelling (AUD-82).
         ValueError
             If *other* is zero or negative.
 
@@ -1819,12 +1894,36 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         # numpy integer used to miss this test, fall through to
         # NotImplemented, and let numpy iterate the unit and report a type
         # error about `Chronon` (AUD-95).
+        #
+        # AUD-82: the message may recommend only spellings Klotho accepts.
+        # Both readings exist only for a positive integer. There is no
+        # scaling reading for zero or a negative (`_scaled` refuses both),
+        # and no copies reading for a negative (`repeat` refuses it,
+        # AUD-97) -- so zero is offered `repeat(0)` alone, and a negative
+        # is offered nothing.
         if isinstance(other, numbers.Integral):
+            if other > 0:
+                raise TypeError(
+                    f"TemporalUnit * {other!r} is ambiguous and Klotho will "
+                    f"not guess: it could mean {other} copies of the unit -- "
+                    f"write ut.repeat({other}) -- or {other} times as long -- "
+                    f"write ut * Fraction({other}). Pick the one you meant."
+                )
+            if other == 0:
+                raise TypeError(
+                    f"TemporalUnit * {other!r} is refused: an integer factor "
+                    f"could mean copies of the unit or times as long, and "
+                    f"for zero only the first reading exists -- a unit "
+                    f"cannot be zero times as long. For zero copies, write "
+                    f"ut.repeat(0), which returns an empty "
+                    f"TemporalUnitSequence."
+                )
             raise TypeError(
-                f"TemporalUnit * {other!r} is ambiguous and Klotho will not "
-                f"guess: it could mean {other} copies of the unit -- write "
-                f"ut.repeat({other}) -- or {other} times as long -- write "
-                f"ut * Fraction({other}). Pick the one you meant."
+                f"TemporalUnit * {other!r} is refused: an integer factor "
+                f"could mean copies of the unit or times as long, and a "
+                f"negative number has neither reading -- there is no "
+                f"negative count of copies (repeat refuses one too), and a "
+                f"unit cannot be scaled by a negative factor."
             )
         if isinstance(other, (Meas, Fraction, float)):
             return self._scaled(self._exact_scale_factor(other))
@@ -2328,7 +2427,10 @@ class TemporalUnitSequence(_RepeatableTemporal, metaclass=TemporalMeta):
             The unit to append.
         repeat : int, optional
             Number of independent copies to append. Default is 1.
+            ``repeat=0`` appends nothing, as :meth:`repeat` with 0 does;
+            a negative count is refused with ``ValueError`` (AUD-97).
         """
+        repeat = _check_repeat_count(repeat, f"append(..., repeat={repeat!r})")
         for _ in range(repeat):
             self._seq.append(ut.copy())
         self._set_offsets()
@@ -2428,8 +2530,11 @@ class TemporalUnitSequence(_RepeatableTemporal, metaclass=TemporalMeta):
             Number of times to repeat the extension. Default is 1. Every
             repetition appends the operand's *pre-call* contents, so
             ``seq.extend(seq, repeat=n)`` grows the sequence by a factor of
-            ``n + 1``, not ``2 ** n``.
+            ``n + 1``, not ``2 ** n``. ``repeat=0`` appends nothing; a
+            negative count is refused with ``ValueError`` before the operand
+            is read, so a refused generator is not consumed (AUD-97).
         """
+        repeat = _check_repeat_count(repeat, f"extend(..., repeat={repeat!r})")
         snapshot = list(other_seq)
         for _ in range(repeat):
             for ut in snapshot:
