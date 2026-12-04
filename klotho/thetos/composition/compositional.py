@@ -38,6 +38,7 @@ from klotho.thetos.parameters import ParameterTree
 from klotho.thetos.parameters.parameter_tree import (
     ParameterApiMixin,
     ParameterLayer,
+    RealTimeLayer,
     is_mfield_storage_key,
     mfield_name,
     mfield_storage_key,
@@ -95,12 +96,17 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
     (``proportion``/``tied`` -> ``metric_duration``/``metric_onset``) is owned by
     the inherited :class:`RhythmLayer`; parameter data (pfields/mfields,
     instruments, inheritance) is owned by an attached :class:`ParameterLayer`
-    and exposed through :class:`ParameterApiMixin`.
+    and exposed through :class:`ParameterApiMixin`. A third layer,
+    :class:`RealTimeLayer`, only declares ``real_onset``/``real_duration`` so
+    that no field can take those names (ruling R39).
     """
 
     def _init_layers(self):
         super()._init_layers()
         self._param_layer = self.attach_layer(ParameterLayer())
+        # LAST: copies pair old and new layers by position, so appending
+        # keeps an older two-layer tree's ParameterLayer paired with ours.
+        self.attach_layer(RealTimeLayer())
 
     def _after_subtree_built(self, new_tree, node_mapping, renumber):
         """Carry the parameter layer onto a subtree extracted from this tree.
@@ -497,16 +503,16 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
         bar stops summing to its own span -- silently, with the parameter half
         working and the full suite green.
 
-        The ``reserved_keys`` subtraction is what makes that true rather than
-        merely intended. ``storage_keys()`` is NOT guaranteed to exclude a
-        derived key: ``ParameterLayer.set_instrument`` is the one registration
-        door with no reserved-name check, so an instrument whose ``pfields``
-        happen to be named ``metric_duration``/``metric_onset`` registers them
-        as pfields and this helper would then restore stale rhythm --
-        reintroducing the exact defect the paragraph above rejects. Measured:
-        without the subtraction a 4/4 bar's durations sum to 5/8. Subtracting
-        the other layers' keys closes it here regardless of what the registry
-        was allowed to accept (the registration hole itself is ``LAYER-22``).
+        The ``reserved_keys`` subtraction keeps that true whatever the
+        registry holds. Every registration door now refuses a reserved name
+        (ruling R39; ``ParameterLayer.set_instrument`` was the last door to
+        gain the check, ``LAYER-22``), so a tree built by this code never
+        registers one. A registry can still carry one from before that check
+        -- a tree unpickled from an older version, for example, keeps the
+        registry it was saved with -- and without the subtraction this helper
+        would then restore stale rhythm, reintroducing the exact defect the
+        paragraph above rejects. Measured while that door was open: a 4/4
+        bar's durations summed to 5/8.
         """
         if not self._has_node(node):
             return {}
@@ -1496,12 +1502,16 @@ class CompositionalUnit(TemporalUnit):
 
         ``span`` defaults to 1 measure of the resolved tempus.
 
-        Every other node attribute that is not rhythm-owned
-        (``proportion``, ``tied``, ``metric_duration``, ``metric_onset``)
-        or tree bookkeeping (``label``, ``meta``) is copied into the
-        corresponding node's **mfields**, so a derivation tree with
-        ``chord`` payloads yields a UC where ``leaf.mfields['chord']`` is
-        the chord.
+        Every other node attribute is copied into the corresponding node's
+        **mfields**, so a derivation tree with ``chord`` payloads yields a
+        UC where ``leaf.mfields['chord']`` is the chord. Two kinds are not
+        copied: tree bookkeeping (``label``, ``meta``), and every key the
+        new unit owns or derives itself -- the rhythm's ``proportion``,
+        ``tied``, ``metric_duration`` and ``metric_onset``, and the real
+        times ``real_onset`` and ``real_duration``. ``proportion`` becomes
+        the rhythm; the others are dropped, because the unit derives its
+        own timing from that rhythm and its tempo, and no field can take
+        those names (ruling R39).
 
         Parameters
         ----------
@@ -1571,9 +1581,9 @@ class CompositionalUnit(TemporalUnit):
                      beat=beat, bpm=bpm, inst=inst,
                      pfields=pfields, mfields=mfields)
 
-        rhythm_keys = {'proportion', 'tied', 'metric_duration', 'metric_onset'}
-        bookkeeping = {'label', 'meta'}
-        skip = rhythm_keys | bookkeeping
+        # The unit's own reserved keys are asked of it, not restated here,
+        # so this skip and the field doors' refusal cannot drift apart.
+        skip = new_uc._rt._param_layer.reserved_keys(new_uc._rt) | {'label', 'meta'}
 
         if list(tree.successors(tree.root)):
             mapping = tree.map_parallel_nodes(new_uc._rt)
@@ -4666,6 +4676,12 @@ class CompositionalUnit(TemporalUnit):
             refers to a known effect or infra def. Effect *instances*
             remain accepted: assigning an Effect to nodes automates the
             insert's parameters via ``set`` events.
+        ValueError
+            If the instrument declares a pfield named for a key the unit
+            owns or derives (``proportion``, ``tied``, ``metric_duration``,
+            ``metric_onset``, ``real_onset``, ``real_duration``; ruling
+            R39). With a Pattern or callable, the targets before the
+            refused one stay bound.
         """
         targets = self._coerce_node_targets(node)
 

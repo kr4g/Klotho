@@ -24,8 +24,13 @@ from ..utils.beat import calc_onsets
 # Node-data keys a rebuilt leaf must NOT inherit from the leaf it replaces:
 # the rhythm layer recomputes the first four, and `label`/`meta` are
 # bookkeeping. Everything else is payload -- pfields, mfields, anything a
-# later layer adds -- and travels with its event. The same split is drawn in
-# `CompositionalUnit.from_tree`.
+# later layer adds -- and travels with its event. `CompositionalUnit.from_tree`
+# draws a WIDER split: it skips every key its unit reserves (the tree's
+# `ParameterLayer.reserved_keys`) plus `label`/`meta`, which is this set plus
+# `real_onset`/`real_duration`. Those two are not here because a unit computes
+# them in its time view and never stores them in a node's payload. This set
+# is spelled out by hand: a new key the rhythm layer derives must be added
+# here, while `from_tree` picks it up from `reserved_keys` on its own.
 _NON_PAYLOAD_KEYS = frozenset({
     'proportion', 'tied', 'metric_duration', 'metric_onset', 'label', 'meta',
 })

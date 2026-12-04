@@ -249,9 +249,9 @@ def test_a_derived_key_smuggled_in_as_a_pfield_cannot_corrupt_the_rhythm():
     """The preserve set must exclude keys another LAYER owns or derives.
 
     ``ParameterLayer.storage_keys()`` does not guarantee that on its own.
-    ``ParameterLayer.set_instrument`` is the one pfield-registration door with
+    ``ParameterLayer.set_instrument`` was the one pfield-registration door with
     no reserved-name check (``LAYER-22``), so an instrument whose ``pfields``
-    are named ``metric_duration``/``metric_onset`` registers them as ordinary
+    were named ``metric_duration``/``metric_onset`` registered them as ordinary
     pfields.  The preserve step would then restore the PRE-EDIT rhythm over the
     values ``super()`` had just recomputed -- silently, and the bar stops
     summing to its own span.
@@ -259,6 +259,12 @@ def test_a_derived_key_smuggled_in_as_a_pfield_cannot_corrupt_the_rhythm():
     Measured before the ``reserved_keys`` subtraction: a 4/4 bar came back with
     durations summing to 5/8.  This is the fence for that, and it is a RELATION
     (the bar fills its own span) rather than a literal, so it cannot go stale.
+
+    ``LAYER-22`` is now closed (ruling R39): ``set_instrument`` refuses the
+    name, so no public door can register it.  The consumer-side subtraction
+    stays as defence in depth, and this test keeps fencing it by placing the
+    key in the registry directly -- the state a future unguarded door would
+    leave behind.
     """
     from fractions import Fraction
 
@@ -267,15 +273,17 @@ def test_a_derived_key_smuggled_in_as_a_pfield_cannot_corrupt_the_rhythm():
 
     uc = CompositionalUnit(span=1, tempus='4/4', prolatio=(1, 1, 1, 1))
     rt = uc._rt
-    rt.set_instrument(
-        rt.leaf_nodes[0],
-        Instrument(name='kl_saw', pfields={'metric_duration': 99.0}),
-    )
+    with pytest.raises(ValueError, match='Illegal pfield name'):
+        rt.set_instrument(
+            rt.leaf_nodes[0],
+            Instrument(name='kl_saw', pfields={'metric_duration': 99.0}),
+        )
+    rt._param_layer._pfields.add('metric_duration')
     # Premise guard: without this the test would pass by the key never
     # reaching the registry at all.
     assert 'metric_duration' in rt._param_layer.storage_keys(), (
-        "set_instrument no longer registers an arbitrary pfield name, so this "
-        "test is guarding nothing -- check LAYER-22 before deleting it")
+        "the smuggled key is not in the registry, so this test is guarding "
+        "nothing")
 
     rt.replace_node(rt.leaf_nodes[0], proportion=5)
 

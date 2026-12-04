@@ -57,6 +57,37 @@ def mfield_storage_key(name):
     return _MFIELD_PREFIX + name
 
 
+def _describe_instrument(instrument):
+    """Short name for an instrument in an error message: its class and name."""
+    name = getattr(instrument, 'name', None)
+    kind = type(instrument).__name__
+    return f"{kind} {name!r}" if name is not None else kind
+
+
+def _declared_pfield_groups(instrument, origin=None):
+    """Yield ``(origin, names)`` for every pfield name *instrument* can put on an event.
+
+    For an ``Instrument`` or ``Effect`` that is its own ``pfields``. A
+    ``Kit``'s own ``pfields`` are only its default member's plus the
+    selector, yet each member's defaults reach the events of the leaves that
+    select it (``_resolve_kit_member`` in ``compositional.py``), so every
+    member is walked too, at any depth. Members come first, so that an error
+    names the member that declared a name rather than the kit around it.
+    A str or int reference carries no pfields and yields nothing.
+    """
+    from ..instruments.base import Kit
+    if origin is None:
+        origin = _describe_instrument(instrument)
+    if isinstance(instrument, Kit):
+        for key, member in instrument.members.items():
+            yield from _declared_pfield_groups(
+                member,
+                f"member {key!r} ({_describe_instrument(member)}) of {origin}")
+    pfields = getattr(instrument, 'pfields', None)
+    if pfields is not None:
+        yield origin, list(pfields.keys())
+
+
 def is_mfield_storage_key(key):
     """True when a node-payload key is an mfield slot."""
     return type(key) is str and key.startswith(_MFIELD_PREFIX)
@@ -66,6 +97,27 @@ def mfield_name(storage_key):
     """The plain mfield name behind a storage key (inverse of
     :func:`mfield_storage_key`)."""
     return storage_key[len(_MFIELD_PREFIX):]
+
+
+class RealTimeLayer(TreeLayer):
+    """Declares the real onset/duration a temporal unit derives for every node.
+
+    ``real_onset``/``real_duration`` are computed by the ``TemporalUnit``
+    that owns the tree (from tempo, beat and the rhythm layer's metric
+    values) and served by every node view, but they are never stored on a
+    node, so no layer that writes the payload owns them. Ruling R39 makes
+    them access-only all the same: a pfield of that name used to be
+    accepted, appeared as an ``events`` column reading the authored value,
+    and moved nothing in time. Naming them as this layer's ``derived_keys``
+    puts them in :meth:`ParameterLayer.reserved_keys`, which is how every
+    field door learns to refuse them. Every hook is the base no-op.
+
+    Attached by ``CompositionalTree``, the one tree that carries both a
+    unit's rhythm and its fields. A bare ``RhythmTree`` has no field door
+    to guard, and a bare ``ParameterTree`` has no time.
+    """
+
+    derived_keys = frozenset({'real_onset', 'real_duration'})
 
 
 class ParameterLayer(TreeLayer):
@@ -79,6 +131,10 @@ class ParameterLayer(TreeLayer):
         self._node_instruments = {}
         self._effective_cache = None
         self._instruments_version = 0
+        # The instrument object that last passed set_instrument's
+        # reserved-name check (identity, not equality: two kits with the
+        # same default member compare equal). Not copied by clone_state.
+        self._instrument_checked = None
 
     @property
     def owned_keys(self):
@@ -254,17 +310,26 @@ class ParameterLayer(TreeLayer):
     def reserved_keys(self, tree):
         """Node keys owned or derived by *tree*'s OTHER layers.
 
-        On a ``CompositionalTree`` -- one topology carrying a ``RhythmLayer``
-        and this layer -- that is ``proportion``/``tied`` (the rhythm layer's
-        writable keys) and ``metric_duration``/``metric_onset`` (its derived,
-        read-only ones). On a bare :class:`ParameterTree` there is no other
-        layer, the set is empty, and nothing is refused: with no structural
-        data sharing the node dict there is nothing a field can poison.
+        On a ``CompositionalTree`` -- the tree a ``CompositionalUnit``
+        realizes in time -- that is ``proportion``/``tied`` (the rhythm
+        layer's writable keys), ``metric_duration``/``metric_onset`` (its
+        derived, read-only ones) and ``real_onset``/``real_duration`` (the
+        real times the unit derives on top, declared by a layer of their
+        own). On a bare :class:`ParameterTree` there is no other layer, the
+        set is empty, and nothing is refused: with no structural data
+        sharing the node dict there is nothing a field can poison.
 
         Derived from the attached layers rather than hard-coded, so a tree
         that fuses some other structural layer (``HarmonicLayer``'s
         ``factor``/``ratio``) is covered by the same lock without restating
         its key set here.
+
+        Every door that puts a name into this layer's registries, or takes a
+        key out of a node payload, checks against this set (ruling R39: a
+        derived key is impossible to write, not merely ignored when
+        written): ``set_pfields``, ``set_mfields``, ``register_pfields``,
+        ``register_mfields``, ``set_instrument``, ``graft_subtree`` and
+        ``remove_fields``.
         """
         reserved = set()
         for layer in getattr(tree, '_layers', ()):
@@ -273,8 +338,12 @@ class ParameterLayer(TreeLayer):
             reserved |= set(layer.owned_keys) | set(layer.derived_keys)
         return reserved
 
-    def _reject_reserved_keys(self, tree, keys, what):
+    def _reject_reserved_keys(self, tree, keys, what, origin=None):
         """Refuse field names that collide with another layer's node keys.
+
+        *origin*, when given, names where the keys came from -- an
+        instrument's pfields, a grafted tree -- because there the user did
+        not type the name and needs to be told where to rename it.
 
         Field writes go through ``tree._write_node_data``, which bypasses
         ``normalize_attrs``/``validate_attrs`` entirely -- so without this
@@ -293,15 +362,17 @@ class ParameterLayer(TreeLayer):
         can.
         """
         keys = list(keys)
+        source = f" (declared by {origin})" if origin else ""
+        remedy = (f"Rename it in {origin}." if origin
+                  else "Choose a different field name.")
         smuggled = sorted(k for k in keys if is_mfield_storage_key(k))
         if smuggled:
             raise ValueError(
-                f"Illegal {what} name(s) {smuggled}: names beginning with "
-                f"{_MFIELD_PREFIX!r} are reserved -- that prefix is how a "
-                f"meta-field is stored in the node payload, so a field of "
+                f"Illegal {what} name(s) {smuggled}{source}: names beginning "
+                f"with {_MFIELD_PREFIX!r} are reserved -- that prefix is how "
+                f"a meta-field is stored in the node payload, so a field of "
                 f"that name would share storage with the mfield it encodes "
-                f"and the two namespaces would collide again. Choose a "
-                f"different field name."
+                f"and the two namespaces would collide again. {remedy}"
             )
         reserved = self.reserved_keys(tree)
         if not reserved:
@@ -309,14 +380,16 @@ class ParameterLayer(TreeLayer):
         illegal = sorted(k for k in keys if k in reserved)
         if illegal:
             raise ValueError(
-                f"Illegal {what} name(s) {illegal}: these node keys are owned "
-                f"by another layer of this tree and cannot be used as field "
-                f"names (reserved here: {', '.join(sorted(reserved))}). "
-                f"Writing one here overwrites that layer's own node data -- a "
-                f"'proportion' written as a field silently rewrites every "
-                f"duration at the next structural edit -- and registers the "
-                f"name as a field inherited by every node. Choose a different "
-                f"field name."
+                f"Illegal {what} name(s) {illegal}{source}: these node keys "
+                f"are owned by another layer of this tree, or derived by it, "
+                f"and cannot be used as field names (reserved here: "
+                f"{', '.join(sorted(reserved))}). A field door that takes one "
+                f"reaches that layer's own data: a 'proportion' written as a "
+                f"field silently rewrites every duration at the next "
+                f"structural edit, a registered 'metric_duration' is read "
+                f"back from the rhythm itself and lowered in place of the "
+                f"value you authored, a 'real_onset' field moves nothing in "
+                f"time, and a removed one is deleted from the rhythm. {remedy}"
             )
 
     def _overwrite_descendants(self, tree, node, storage_keys):
@@ -399,12 +472,44 @@ class ParameterLayer(TreeLayer):
         Raises TypeError on any shape that cannot lower to a synth. This is
         the layer-level backstop: it catches what a distribution *callable*
         returned, which the caller-level guard never sees.
+
+        Raises ValueError, binding and registering nothing, when the
+        instrument declares a pfield named after a key another layer of
+        *tree* owns or derives (see :meth:`reserved_keys`). This was the one
+        registration door without that check (``LAYER-22``): an
+        ``Instrument`` carrying ``metric_duration`` registered it as a
+        field, the effective-value read then picked up the rhythm layer's own
+        ``metric_duration`` from the node payload, and lowering sent the
+        tree's timing in place of the authored value (``RETRO-117``) while
+        every later ``subdivide`` refused tree-wide.
+
+        A ``Kit`` is checked member by member, at any depth, not only
+        through its own ``pfields`` (the default member's plus the
+        selector): a non-default member's defaults reach every leaf that
+        selects it, so a member declaring ``real_onset`` put an events column
+        and a lowered value on those leaves that moved nothing in time. The
+        error names the member. Only the kit's own ``pfields`` are
+        registered, as before.
+
+        An instrument's key set is fixed once it is built (its pfields are a
+        fixed-key ``SafeDict``, and a kit's members are set at construction),
+        so checking here, at binding, is enough.
         """
         from ..composition.compositional import _instrument_shape_error
         from ..instruments.base import Instrument, Effect
         if not isinstance(instrument, (str, int, Instrument, Effect)):
             raise TypeError(_instrument_shape_error(instrument))
         if hasattr(instrument, 'pfields'):
+            # The outcome depends only on the instrument's key set (fixed once
+            # it is built) and on this tree's reserved keys (fixed once its
+            # layers are attached), so the object that passed last is not
+            # walked again. Distributing one 100-member kit over 512 leaves
+            # took 0.42 s with every member walked per leaf, 0.003 s before.
+            if getattr(self, '_instrument_checked', None) is not instrument:
+                for origin, names in _declared_pfield_groups(instrument):
+                    self._reject_reserved_keys(tree, names, 'pfield',
+                                               origin=origin)
+                self._instrument_checked = instrument
             self._pfields.update(instrument.pfields.keys())
         self._node_instruments[node] = instrument
         self._instruments_version = getattr(self, '_instruments_version', 0) + 1
@@ -507,7 +612,22 @@ class ParameterLayer(TreeLayer):
         purge instrument bindings, which a pfield delete has no business
         doing. A write and a delete should be equally visible -- no more
         than that.
+
+        A name another layer owns or derives (see :meth:`reserved_keys`)
+        is refused with ValueError and nothing is removed. This method pops
+        raw payload keys, and the payload is shared with the rhythm layer:
+        ``remove_fields(leaf, ['proportion'])`` used to delete the leaf's
+        proportion outright, and ``['metric_duration']`` its derived
+        duration, with no error.
+
+        A name beginning with ``'@mf:'`` is refused the same way, on any
+        tree, a bare ``ParameterTree`` included: that prefix is how an
+        mfield is stored in the payload, not a field name, and every field
+        door refuses it. Remove an mfield by its plain name --
+        ``['x']``, not ``['@mf:x']``.
         """
+        keys = list(keys)
+        self._reject_reserved_keys(tree, keys, 'field')
         raw = tree._rx[node]
         if isinstance(raw, dict):
             for k in keys:
@@ -563,9 +683,37 @@ class ParameterApiMixin:
         mixin but not ``ParameterTree`` -- so this ran as
         ``RhythmTree.graft_subtree`` there and silently dropped the donor's
         field registries and instrument bindings.
+
+        The donor's registries and instruments are checked against THIS
+        tree's reserved keys before anything moves, and a collision raises
+        ValueError with the tree untouched. A bare ``ParameterTree`` may
+        legally name a field ``metric_duration`` -- it has no rhythm layer
+        -- and copying its registry raw was one more door through which a
+        derived key became a field here (ruling R39).
         """
         if not isinstance(subtree, Tree):
             raise TypeError("subtree must be a Tree instance")
+
+        donor_layer = getattr(subtree, '_param_layer', None)
+        if donor_layer is not None:
+            layer = self._param_layer
+            # Instruments first. Binding one registers its pfields, so the
+            # donor's registry holds every bound instrument's keys as well;
+            # checked second, the registry would raise first and the error
+            # could not say which instrument to rename. A kit's members are
+            # walked too: the registry never holds a non-default member's
+            # keys, so only this loop can see them. Each object once, by
+            # identity: one kit bound on every node is one walk.
+            distinct = {id(i): i for i in donor_layer._node_instruments.values()}
+            for instrument in distinct.values():
+                for origin, names in _declared_pfield_groups(instrument):
+                    layer._reject_reserved_keys(
+                        self, names, 'pfield',
+                        origin=f"{origin} in the grafted tree")
+            layer._reject_reserved_keys(self, donor_layer._pfields, 'pfield',
+                                        origin='the grafted tree')
+            layer._reject_reserved_keys(self, donor_layer._mfields, 'mfield',
+                                        origin='the grafted tree')
 
         kept = {}
         if mode == 'replace':
@@ -578,7 +726,6 @@ class ParameterApiMixin:
 
         graft_result = super().graft_subtree(target_node, subtree, mode)
 
-        donor_layer = getattr(subtree, '_param_layer', None)
         if donor_layer is not None:
             mapping = {}
             if mode == 'replace':
