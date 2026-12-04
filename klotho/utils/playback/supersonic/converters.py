@@ -18,6 +18,7 @@ from klotho.utils.playback._converter_base import (
     lower_event_ir_to_voice_events,
     scale_pitch_sequence, extract_convert_kwargs, iter_group_sequence,
     resolve_instrument, dispatch_convert,
+    _strum_kwarg_value, _strum_onset,
 )
 from klotho.utils.playback._sc_assembly import (
     _attach_poly_meta,
@@ -460,11 +461,13 @@ def _build_chord_sc_events(pitches, start, dur, strum, synth, amp=None,
 
     freqs = [p.freq for p in pitches]
     voice_amps = compute_voice_amplitudes(freqs, amp)
-    strum = max(0, min(1, strum))
+    # The Event door's signed rule (AUD-167): a negative strum rolls the
+    # voices in reverse order rather than clamping to a block chord.
+    strum = _strum_kwarg_value(strum)
 
     for i, pitch in enumerate(pitches):
         uid = _uid()
-        start_offset = (strum * dur * i) / num if num > 1 else 0
+        start_offset = _strum_onset(strum, dur, i, num)[0] if num > 1 else 0
         events.extend(_inst_note(uid, synth, start + start_offset,
             (dur * dur_factor) - start_offset, {
                 "freq": pitch.freq,

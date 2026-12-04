@@ -483,9 +483,65 @@ def _is_tuple_value(value):
 
 
 def _normalized_strum_value(raw_strum):
-    if not isinstance(raw_strum, (int, float)):
+    """A strum value clamped to ``[-1, 1]``; anything not a real number is 0.
+
+    The sign is the direction (see :func:`_strum_onset`). Any
+    :class:`numbers.Real` counts, NumPy scalars and ``Fraction`` included:
+    accepting only ``int``/``float`` read ``np.int64(1)`` and
+    ``np.float32(-0.5)`` as 0, so they never strummed through this door
+    while the chord door, which clamped the raw value, did strum them.
+    """
+    if not isinstance(raw_strum, numbers.Real):
         return 0.0
     return max(-1.0, min(1.0, float(raw_strum)))
+
+
+def _strum_kwarg_value(strum):
+    """Normalise a ``strum=`` playback kwarg exactly as the mfield is normalised.
+
+    The kwarg doors (``Chord``/``Voicing``, a collection played as a chord, a
+    ``Spectrum``, a ``ChordSequence``, the shape animation) used to clamp to
+    ``[0, 1]``, so a negative strum became a block chord there while the same
+    value on a ``CompositionalUnit`` leaf rolled downward (AUD-167). They now
+    share :func:`_normalized_strum_value` with the Event door.
+
+    ``None`` means no strum, as it does for the mfield. Any other value that
+    is not a real number raises: the mfield door reads it as 0, but on a
+    kwarg ``strum='0.5'`` is a typo, and a block chord in its place would be
+    a silent wrong answer.
+    """
+    if strum is None:
+        return 0.0
+    if not isinstance(strum, numbers.Real):
+        raise TypeError(
+            f"strum must be a real number in [-1, 1] (0 is a block chord, a "
+            f"positive value rolls the voices in order, a negative value rolls "
+            f"them in reverse order); got {strum!r} "
+            f"({type(strum).__name__}).")
+    return _normalized_strum_value(strum)
+
+
+def _strum_onset(strum_value, duration, voice_index, voice_count):
+    """Onset offset of one voice of a strummed chord: the one strum rule.
+
+    Every door uses this -- the Event door
+    (:func:`lower_event_ir_to_voice_events`), :func:`iter_group_sequence`
+    and the SuperSonic chord builder -- so a value rolls the same way
+    whichever door it enters by.
+
+    ``strum_value`` is already normalised to ``[-1, 1]``. A positive value
+    rolls the voices in list order (voice 0 first: an upward roll when the
+    list ascends); a negative value rolls them in reverse order (the last
+    voice first: a downward roll when the list ascends). Successive onsets
+    are ``|strum_value| * duration / voice_count`` apart, so ``±1`` spreads
+    them over ``(voice_count - 1) / voice_count`` of the duration. Callers
+    shorten each voice by its offset, so every voice ends together.
+
+    Returns ``(start_offset, order_index)``; ``order_index`` 0 is the voice
+    that sounds first.
+    """
+    order_index = voice_index if strum_value >= 0 else (voice_count - 1 - voice_index)
+    return (abs(strum_value) * duration * order_index) / voice_count, order_index
 
 
 def lower_poly_pfields_to_voices(pfields, voice_count=None):
@@ -535,8 +591,8 @@ def lower_event_ir_to_voice_events(event, step_index=None, voice_count=None):
 
     for voice_index, voice_pfields in enumerate(expanded_pfields):
         if apply_strum:
-            order_index = voice_index if strum_value >= 0 else (voice_count - 1 - voice_index)
-            start_offset = (abs(strum_value) * duration * order_index) / voice_count
+            start_offset, order_index = _strum_onset(
+                strum_value, duration, voice_index, voice_count)
             is_leader = order_index == 0
         else:
             start_offset = 0.0
@@ -563,6 +619,15 @@ def lower_event_ir_to_voice_events(event, step_index=None, voice_count=None):
 
 
 def iter_group_sequence(groups, dur, arp=False, strum=0, direction='u', pause=0.0):
+    """Yield ``(group_index, voice_index, start, voice_dur, value)`` per voice.
+
+    Groups play one after another, ``dur`` long with ``pause`` between them.
+    ``direction='d'`` reverses each group's voice list first. With ``arp``
+    the voices of a group play in turn; otherwise they form a chord, rolled
+    by ``strum`` in ``[-1, 1]`` under the rule in :func:`_strum_onset` (a
+    negative value rolls the list in reverse order, so ``direction='d'``
+    plus a negative strum rolls upward).
+    """
     current_time = 0.0
     for gi, group in enumerate(groups):
         values = list(group)
@@ -575,10 +640,10 @@ def iter_group_sequence(groups, dur, arp=False, strum=0, direction='u', pause=0.
             for i, value in enumerate(values):
                 yield gi, i, current_time + i * voice_dur, voice_dur, value
         else:
-            strum_val = max(0, min(1, strum))
+            strum_val = _strum_kwarg_value(strum)
             num = len(values)
             for i, value in enumerate(values):
-                start_offset = (strum_val * dur * i) / num if num > 1 else 0
+                start_offset = _strum_onset(strum_val, dur, i, num)[0] if num > 1 else 0
                 yield gi, i, current_time + start_offset, dur - start_offset, value
 
         current_time += dur + max(0.0, pause)
