@@ -707,14 +707,32 @@ class Tree(GraphCore):
     def _add_child_raw(self, parent, **attr):
         """Insert a child (layer-normalized/validated) WITHOUT the
         post-mutation sweep. For internal batch inserts — the caller MUST
-        run _post_mutation over a scope covering every inserted node."""
-        normalized = dict(attr)
-        for layer in self._layers:
-            normalized = layer.normalize_attrs(self, parent, normalized, 'add_child')
-        for layer in self._layers:
-            layer.validate_attrs(self, parent, normalized, 'add_child')
-        child_id = self._add_node_raw(**normalized)
-        self._add_edge_raw(parent, child_id)
+        run _post_mutation over a scope covering every inserted node.
+
+        The layers' ``normalize_attrs``/``validate_attrs`` are handed the NEW
+        CHILD, as on every other write path, so a rule can read where the
+        child lands (its parent, depth, siblings). The child is therefore
+        allocated and attached FIRST, as an empty leaf, and its payload is
+        written only once every layer accepts it; derived values (such as
+        ``metric_duration``) are not computed yet while the layers run.
+
+        A refusal removes the child again, so a refused call leaves the tree
+        as it found it -- including the rustworkx free list, which an add
+        then a remove restores. That matters because sibling order is
+        ascending node id.
+        """
+        child_id = self._add_node_raw()
+        try:
+            self._add_edge_raw(parent, child_id)
+            normalized = dict(attr)
+            for layer in self._layers:
+                normalized = layer.normalize_attrs(self, child_id, normalized, 'add_child')
+            for layer in self._layers:
+                layer.validate_attrs(self, child_id, normalized, 'add_child')
+            self._write_node_data(child_id, normalized, replace=True)
+        except BaseException:
+            self._remove_node_raw(child_id)
+            raise
         return child_id
 
     def add_child(self, parent, **attr):

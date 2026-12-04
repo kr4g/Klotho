@@ -1059,8 +1059,10 @@ class RhythmTree(Tree):
         parent's own tie down onto the new leaf.
 
         Positional insertion is the position-dependent write the layer
-        validator could never make: ``validate_attrs`` is handed the PARENT,
-        so it cannot see where among the siblings the new node lands. A tie
+        validator cannot make: ``validate_attrs`` is handed the new node at
+        the slot rustworkx allocated for it, BEFORE :meth:`Tree.insert_child`
+        shifts the content into rank ``index``, so it cannot see where among
+        the siblings the new content lands. A tie
         inserted at the head of the leaf surface has no predecessor, and used
         to be accepted in silence and then ignored by ``tie_groups``.
 
