@@ -254,14 +254,10 @@ def _build_convert_registry():
         **The audition sounds ascending by partial, not in leaf order.**
         ``Spectrum`` is pitch-ordered, so this adapter's output is invariant
         under any permutation of the tree's leaves, and ``direction='d'`` is
-        the explicit way to ask for the other order. That is deliberate on
-        both counts: a score cannot notate "these noteheads, but in tree
-        order" (a chord is a stack, and the arpeggio roll is bottom-to-top),
-        and leaf order is not authorial order anyway -- ``leaf_nodes`` walks
-        children in sorted node-id order while rustworkx recycles the ids of
-        deleted nodes, so a leaf APPENDED to a tree can land in the middle of
-        ``harmonics``. Ordering the audition by that would make what you hear
-        depend on the tree's edit history.
+        the explicit way to ask for the other order. That is deliberate: a
+        score cannot notate "these noteheads, but in tree order" (a chord is
+        a stack, and the arpeggio roll is bottom-to-top). Tree order is what
+        ``harmonics`` lists, for a caller who needs it.
 
         **Partials above** :data:`AUDIBLE_CEILING_HZ` **warn but still
         sound** -- see the guard below for why the tree, specifically, needs

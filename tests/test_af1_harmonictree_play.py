@@ -313,8 +313,8 @@ def test_audition_is_ordered_by_partial_not_by_leaf_order():
       surprise.  And the ordering knob already exists and is explicit:
       ``direction``.
 
-    The two lenses agree, so this is pinned rather than escalated.  The
-    decisive reason is in the next test: leaf order is not authorial order.
+    The two lenses agree, so this is pinned rather than escalated.  The next
+    test pins that the audition stays ascending after an edit too.
     """
     ht = HarmonicTree(root=1, children=(7, 3, 5))
     assert ht.harmonics == (7, 3, 5), "leaf order is descending-ish, not sorted"
@@ -342,25 +342,23 @@ def test_audition_is_ordered_by_partial_not_by_leaf_order():
         [1831.3792, 1308.128, 784.8768])
 
 
-def test_leaf_order_is_not_authorial_order():
-    """Why sorting is right: leaf order records id recycling, not intent.
+def test_an_appended_leaf_stays_last_and_the_audition_stays_ascending():
+    """An append after a removal changes neither order.
 
-    ``Tree.leaf_nodes`` walks the tree and ``successors`` yields children in
-    *sorted node-id* order, while rustworkx recycles the ids of deleted nodes
-    (the trap named in the project brief).  So a leaf APPENDED to a tree can
-    land in the MIDDLE of ``harmonics``:
+    ``successors`` yields children in *sorted node-id* order, and rustworkx
+    recycles the ids of deleted nodes (the trap named in the project brief):
 
     * ``HarmonicTree(root=1, children=(3, 5, 7))`` -> harmonics ``(3, 5, 7)``
       on leaf nodes ``(1, 2, 3)``.
     * prune the middle leaf (node 2) -> harmonics ``(3, 7)``, leaves ``(1, 3)``.
-    * ``add_child(root, factor=11)`` re-uses the freed id 2, so the NEW leaf
-      sorts between the two survivors -> harmonics ``(3, 11, 7)``.
+    * ``add_child(root, factor=11)``.
 
-    Nothing the composer did was ordered "3, 11, 7".  Ordering an audition by
-    that sequence would make what you hear depend on the tree's edit history,
-    which is exactly the class of silent, plausible-sounding wrongness this
-    file exists to close.  Ascending by partial is the only order available
-    that means something.
+    This test used to pin ``(3, 11, 7)`` here: the new leaf took the freed
+    id 2 and sorted between the two survivors.  That was docket AF1-8
+    (contract F24): the composer wrote 3, 7 and then appended 11, so the tree
+    order is ``(3, 7, 11)``.  ``HarmonicTree.add_child`` now gives the new
+    leaf an id that sorts last, so that is what ``harmonics`` reads.  The
+    audition is ascending by partial in either case.
     """
     ht = HarmonicTree(root=1, children=(3, 5, 7))
     assert ht.harmonics == (3, 5, 7)
@@ -369,8 +367,8 @@ def test_leaf_order_is_not_authorial_order():
     assert ht.harmonics == (3, 7)
 
     ht.add_child(ht.root, factor=11)
-    # The appended leaf is in the middle -- this is the whole point.
-    assert ht.harmonics == (3, 11, 7)
+    # Appended, so last: the order the composer wrote.
+    assert ht.harmonics == (3, 7, 11)
 
     # The audition is unbothered: 3, 7, 11 ascending.
     #   3  -> 261.6256 * 3  = 784.8768  Hz
