@@ -1263,6 +1263,13 @@ class RhythmTree(Tree):
         For whole-group extraction use :meth:`remove_subtree`, which takes
         a NODE and takes the group with it.
 
+        Raises
+        ------
+        ValueError
+            If ``node`` is the root's only child and has no children of
+            its own to promote: the root would be left with nothing in it.
+            Nothing is changed. See :meth:`_refuse_stripping_the_root`.
+
         See Also
         --------
         extract : The named extraction verb. It addresses the DECOMPOSED
@@ -1270,13 +1277,114 @@ class RhythmTree(Tree):
             method's argument.
         remove_subtree : The node-addressed removal.
         """
+        self._refuse_stripping_the_root('prune', node)
         super().prune(node)
         return self
 
     def remove_subtree(self, node):
-        """Remove a node and all its descendants (see :meth:`Tree.remove_subtree`); returns self for chaining."""
+        """Remove a node and all its descendants (see :meth:`Tree.remove_subtree`); returns self for chaining.
+
+        Raises
+        ------
+        ValueError
+            If ``node`` is the root's only child: the root would be left
+            with nothing in it. Nothing is changed. See
+            :meth:`_refuse_stripping_the_root`.
+        """
+        self._refuse_stripping_the_root('remove_subtree', node)
         super().remove_subtree(node)
         return self
+
+    def prune_leaves(self, n):
+        """Remove *n* levels from every branch, leaves first (see
+        :meth:`Tree.prune_leaves`); returns self for chaining.
+
+        Raises
+        ------
+        ValueError
+            If ``n`` is at least the tree's height (:attr:`depth`): the last
+            pass would take the root's last child. Nothing is changed. See
+            :meth:`_refuse_stripping_the_root`.
+        """
+        self._refuse_stripping_the_root('prune_leaves', n)
+        super().prune_leaves(n)
+        return self
+
+    def prune_to_depth(self, max_depth):
+        """Remove every node deeper than *max_depth* (see
+        :meth:`Tree.prune_to_depth`); returns self for chaining.
+
+        Raises
+        ------
+        ValueError
+            If ``max_depth`` is 0: only the root would survive. Nothing is
+            changed. See :meth:`_refuse_stripping_the_root`.
+        """
+        self._refuse_stripping_the_root('prune_to_depth', max_depth)
+        super().prune_to_depth(max_depth)
+        return self
+
+    def _root_would_be_stripped(self, verb, arg):
+        """Whether ``verb(arg)`` would leave the root with no children.
+
+        Answers from the tree as it stands, before anything is removed, and
+        returns ``False`` for any argument the verb itself will reject (a
+        node not in the tree, a negative count), so the verb's own error
+        still reaches the caller.
+        """
+        children = list(self.successors(self.root))
+        if verb in ('prune', 'remove_subtree'):
+            if len(children) != 1 or arg != children[0]:
+                return False
+            # prune promotes the node's children, so the root keeps them.
+            return verb == 'remove_subtree' or not list(self.successors(arg))
+        if verb == 'prune_leaves':
+            # Each pass takes EVERY current leaf, so a child of the root at
+            # subtree height h goes on pass h + 1: n passes empty the root
+            # exactly when n reaches the tree's height.
+            return arg > 0 and arg >= self.depth
+        if verb == 'prune_to_depth':
+            return 0 <= arg < 1
+        raise ValueError(f"unknown removal verb {verb!r}")
+
+    def _refuse_stripping_the_root(self, verb, arg):
+        """Raise ``ValueError`` if ``verb(arg)`` would leave a bare root.
+
+        Docket RT-26, under PROVISIONAL ruling ON-6 (awaiting Ryan). A root
+        with no children reports itself as the only leaf, and its one
+        "event" lasts the whole Tempus: a 4/4 bar stripped this way read
+        ``durations == (4,)``, four whole notes, which is neither a rhythm
+        nor a rest. The constructor refuses that shape (``subdivisions=()``
+        raises) and :meth:`extract` refuses to reach it, so a removal verb
+        that produced it was a back door.
+
+        This runs BEFORE any mutation, so a refused call changes nothing.
+        :class:`~klotho.thetos.composition.compositional.CompositionalUnit`
+        calls it too, before its own slur, envelope and Bind-memo
+        invalidations, so a refused call there keeps every overlay.
+
+        A group emptied BELOW the root is not refused: R19 scopes the rule to
+        the top level.
+        """
+        if not self._root_would_be_stripped(verb, arg):
+            return
+        if verb == 'remove_subtree':
+            why = f"node {arg} is the root's only child"
+        elif verb == 'prune':
+            why = (f"node {arg} is the root's only child and has no children "
+                   f"to promote")
+        elif verb == 'prune_leaves':
+            why = (f"this tree is {self.depth} level(s) deep, so {arg} "
+                   f"pass(es) would take the root's last child")
+        else:
+            why = "depth 0 keeps the root alone"
+        raise ValueError(
+            f"{verb}({arg!r}) would leave a tree with nothing in it, which is "
+            f"not a rhythm: {why}. Nothing was changed. To silence the bar, "
+            f"call make_rest on its LEAVES (the node ids in leaf_nodes) "
+            f"instead of removing them; or keep one child of the root -- "
+            f"keeping one and resting it gives a single whole-bar rest."
+        )
 
     # ------------------------------------------------------------------
     # Haddad's Tempus-PRESERVING operator family (sect4.5)
@@ -1701,9 +1809,10 @@ class RhythmTree(Tree):
         ------
         ValueError
             If every event is named. An empty tree has no meaning, so the
-            last event cannot be extracted. (``remove_subtree`` and
-            ``prune`` can still strip a tree to a bare root; that is
-            pre-existing and separate.)
+            last event cannot be extracted. To silence the bar instead,
+            call :meth:`make_rest` on its leaves. ``prune``,
+            ``remove_subtree``, ``prune_leaves`` and ``prune_to_depth``
+            refuse the same state (RT-26, provisional ruling ON-6).
 
         See Also
         --------
@@ -1737,7 +1846,10 @@ class RhythmTree(Tree):
             raise ValueError(
                 "extracting every event would leave a tree with nothing in "
                 "it, which is not a rhythm -- keep at least one event, or "
-                "discard the tree"
+                "discard the tree. To silence the bar instead, call "
+                "make_rest on its LEAVES (node ids from leaf_nodes, not "
+                "decomposed indices); keeping one event and resting it "
+                "gives a single whole-bar rest."
             )
 
         out, sources = [], []

@@ -663,6 +663,10 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
     # suppressed the seam via ``_owner_absorbs_leaf_growth``; they never set
     # that flag -- only ``UC.subdivide`` and ``UC.graft_subtree`` did -- and
     # the flag no longer exists.)
+    #
+    # A call that would strip the root bare is refused inside ``super()``
+    # (``RhythmTree._refuse_stripping_the_root``, RT-26 / ruling ON-6) before
+    # anything is removed, so it raises with nothing to announce.
 
     def prune(self, node):
         """Prune a leaf (see :meth:`Tree.prune`), announcing the death so
@@ -1785,14 +1789,18 @@ class CompositionalUnit(TemporalUnit):
         :meth:`~klotho.topos.graphs.trees.Tree.map_parallel_nodes` walks both
         in lockstep and raises on a shape mismatch rather than guessing.
 
-        The one shape the rebuild does NOT mirror is a source stripped to
-        its bare root (``prune``/``remove_subtree`` can do that; docket
-        RT-26): ``prolationis`` reports ``(1,)`` there, and rebuilding from
-        ``(1,)`` gives root + one child -- 2 nodes against the source's 1.
-        That divergence is exact and known, so it is mapped, not fatal:
-        root to root, as ``from_tree``/``from_subtree`` already map the
-        degenerate shape, with the root's raw overrides reaching the
-        rebuilt leaf by inheritance.
+        The one shape the rebuild does NOT mirror is a source with a bare
+        root. No public verb produces one any more: the constructor refuses
+        it, and ``prune``, ``remove_subtree``, ``prune_leaves``,
+        ``prune_to_depth`` and ``extract`` all refuse to reach it (docket
+        RT-26, provisional ruling ON-6). The branch below stays as a
+        defensive map for a source that got there by a raw graph write:
+        ``prolationis`` reports ``(1,)`` there, and rebuilding from ``(1,)``
+        gives root + one child -- 2 nodes against the source's 1. That
+        divergence is exact and known, so it is mapped, not fatal: root to
+        root, as ``from_tree``/``from_subtree`` already map the degenerate
+        shape, with the root's raw overrides reaching the rebuilt leaf by
+        inheritance.
 
         The same recipe then copies the slur specs, envelope anchors and
         memoized Bind draws, which are keyed by node id too -- so the
@@ -4576,7 +4584,18 @@ class CompositionalUnit(TemporalUnit):
         return new_rt_node
 
     def prune(self, node):
-        """Remove a node and promote its children, healing slurs/envelopes that referenced it."""
+        """Remove a node and promote its children, healing slurs/envelopes that referenced it.
+
+        Raises ``ValueError``, changing nothing, if the unit would be left
+        with a bare root (see
+        :meth:`~klotho.chronos.rhythm_trees.RhythmTree.prune`).
+        """
+        # The refusal has to come BEFORE the invalidations below, which
+        # write: refused after them, the call still dropped the slurs and
+        # envelopes on ``node`` and wiped its memoized Bind draws, so the
+        # next read re-rolled the composer's music (RT-26, ruling ON-6
+        # part 2).
+        self._rt._refuse_stripping_the_root('prune', node)
         removed_set = {node}
         self._invalidate_slurs_for_removed_nodes(removed_set)
         self._invalidate_envelopes_for_removed_nodes(removed_set)
@@ -4585,7 +4604,14 @@ class CompositionalUnit(TemporalUnit):
         self._invalidate_timing_cache()
 
     def remove_subtree(self, node):
-        """Remove a node and its descendants, healing slurs/envelopes that referenced them."""
+        """Remove a node and its descendants, healing slurs/envelopes that referenced them.
+
+        Raises ``ValueError``, changing nothing, if ``node`` is the root's
+        only child (see
+        :meth:`~klotho.chronos.rhythm_trees.RhythmTree.remove_subtree`).
+        """
+        # Before the invalidations, for the reason given in :meth:`prune`.
+        self._rt._refuse_stripping_the_root('remove_subtree', node)
         removed_set = {node} | set(self._rt.descendants(node))
         self._invalidate_slurs_for_removed_nodes(removed_set)
         self._invalidate_envelopes_for_removed_nodes(removed_set)

@@ -51,21 +51,36 @@ def _tags(uc, nodes):
     return [uc.get_mfield(n, 'tag') for n in nodes]
 
 
+#: Two groups of three, so a whole level of leaves can go and the root keeps
+#: children. RT-26 / provisional ruling ON-6: ``prune_leaves(1)`` and
+#: ``prune_to_depth(0)`` on the flat default would strip the root bare, which
+#: the RhythmTree now refuses -- so those two cases moved here, where the
+#: same verbs (``prune_to_depth(1)`` for ``(0)``) kill all six leaves and
+#: leave the two groups as survivors. That a REFUSED call leaves overlays
+#: and memo intact is pinned in
+#: ``test_overnight_t11_bare_root_refusal.py::TestAUnitRefusesAndKeepsItsOverlays``.
+NESTED = ((1, (1, 1, 1)), (1, (1, 1, 1)))
+
 RAW_DELETERS = [
-    ('_rt.prune',          lambda uc, L: uc._rt.prune(L[2])),
-    ('_rt.remove_subtree', lambda uc, L: uc._rt.remove_subtree(L[2])),
-    ('_rt.prune_leaves',   lambda uc, L: uc._rt.prune_leaves(1)),
-    ('_rt.prune_to_depth', lambda uc, L: uc._rt.prune_to_depth(0)),
+    ('_rt.prune',          lambda uc, L: uc._rt.prune(L[2]), None),
+    ('_rt.remove_subtree', lambda uc, L: uc._rt.remove_subtree(L[2]), None),
+    ('_rt.prune_leaves',   lambda uc, L: uc._rt.prune_leaves(1), NESTED),
+    ('_rt.prune_to_depth', lambda uc, L: uc._rt.prune_to_depth(1), NESTED),
 ]
+
+
+def _tagged_for(prolatio):
+    return _tagged() if prolatio is None else _tagged(prolatio)
 
 
 class TestNoOverlayOutlivesTheNodeItNames:
     """DEATH through a RAW TREE verb, which no UC override intercepts."""
 
-    @pytest.mark.parametrize('name, delete', RAW_DELETERS,
-                             ids=[n for n, _ in RAW_DELETERS])
-    def test_a_control_envelope_names_no_id_the_delete_freed(self, name, delete):
-        uc = _tagged()
+    @pytest.mark.parametrize('name, delete, prolatio', RAW_DELETERS,
+                             ids=[n for n, _, _ in RAW_DELETERS])
+    def test_a_control_envelope_names_no_id_the_delete_freed(self, name, delete,
+                                                             prolatio):
+        uc = _tagged_for(prolatio)
         L = list(uc._rt.leaf_nodes)
         _envelope_on(uc, L[2:4])
         with warnings.catch_warnings():
@@ -82,10 +97,10 @@ class TestNoOverlayOutlivesTheNodeItNames:
                     f'{name}: envelope {env_id} still targets {dangling}, '
                     f'which the delete freed; leaves are {sorted(leaves)}')
 
-    @pytest.mark.parametrize('name, delete', RAW_DELETERS,
-                             ids=[n for n, _ in RAW_DELETERS])
-    def test_a_slur_names_no_id_the_delete_freed(self, name, delete):
-        uc = _tagged()
+    @pytest.mark.parametrize('name, delete, prolatio', RAW_DELETERS,
+                             ids=[n for n, _, _ in RAW_DELETERS])
+    def test_a_slur_names_no_id_the_delete_freed(self, name, delete, prolatio):
+        uc = _tagged_for(prolatio)
         L = list(uc._rt.leaf_nodes)
         uc.apply_slur(node=L[2:5])
         with warnings.catch_warnings():
@@ -98,10 +113,11 @@ class TestNoOverlayOutlivesTheNodeItNames:
                 f'{name}: slur {slur_id} still names {dangling}; '
                 f'leaves are {sorted(leaves)}')
 
-    @pytest.mark.parametrize('name, delete', RAW_DELETERS,
-                             ids=[n for n, _ in RAW_DELETERS])
-    def test_a_memoized_bind_draw_names_no_id_the_delete_freed(self, name, delete):
-        uc = _tagged()
+    @pytest.mark.parametrize('name, delete, prolatio', RAW_DELETERS,
+                             ids=[n for n, _, _ in RAW_DELETERS])
+    def test_a_memoized_bind_draw_names_no_id_the_delete_freed(self, name, delete,
+                                                               prolatio):
+        uc = _tagged_for(prolatio)
         L = list(uc._rt.leaf_nodes)
         uc.set_pfields(uc._rt.root, amp=Bind(lambda ctx: random.random()))
         _ = uc.events                      # warm the memo

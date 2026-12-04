@@ -235,8 +235,9 @@ class TestExtraction:
 
     def test_the_last_remaining_event_cannot_be_extracted(self):
         """An empty tree has no meaning, so this raises rather than
-        producing one. (``remove_subtree``/``prune`` can still strip a tree
-        to a bare root, which is pre-existing and separate.)"""
+        producing one. (``remove_subtree``, ``prune``, ``prune_leaves`` and
+        ``prune_to_depth`` refuse the same state since RT-26 / provisional
+        ruling ON-6; see test_overnight_t11_bare_root_refusal.py.)"""
         rt = RT(meas='4/4', subdivisions=(1, 1))
         with pytest.raises(ValueError):
             rt.extract([0, 1])

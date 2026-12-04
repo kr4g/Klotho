@@ -19,6 +19,9 @@ The two regressions:
   reports ``(1,)`` and rebuilding from ``(1,)`` gives root + one child, so
   the shapes legitimately differ by that one degenerate step. All three
   rebuild recipes (``uc * k``, ``modulate_tempo``, ``modulate_tempus``) died.
+  Since RT-26 / provisional ruling ON-6 the removal verbs REFUSE to strip a
+  unit bare, so no public verb reaches that source any more; the class that
+  pinned it now pins the refusal instead (see its docstring).
 """
 
 import warnings
@@ -200,29 +203,49 @@ class TestRelocationCannotAuthorANonContiguousSlur:
             assert indices == list(range(indices[0], indices[-1] + 1))
 
 
-class TestBareRootUnitSurvivesTheRebuildRecipes:
-    """C-3: the topology check stays, but the bare-root shape (RT-26) maps
-    root-to-root instead of dying."""
+class TestStrippingAUnitBareIsRefusedAndTheRecipesStillCarryIt:
+    """C-3, retargeted by RT-26 / provisional ruling ON-6.
 
-    def _bare(self):
+    These three tests used to strip a unit to its bare root and check that
+    each rebuild recipe mapped it root-to-root instead of dying. ON-6 makes
+    the last removal REFUSE (a bare 4/4 root reads as one event four whole
+    notes long, which is neither a rhythm nor a rest), so that source can no
+    longer be built through a public verb and ``_mirror_param_state``'s
+    bare-root branch is left as a defensive map only. What the tests pin
+    now: the last ``remove_subtree`` raises, the unit keeps its one beat,
+    and each recipe still carries that beat's value (0.3, given at
+    construction) -- the outcome the old tests protected, reached the only
+    way that remains.
+    """
+
+    def _refused(self):
         u = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60,
                pfields={'amp': 0.3})
+        leaves = list(u._rt.leaf_nodes)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            for n in list(u._rt.leaf_nodes):
+            for n in leaves[:-1]:
                 u.remove_subtree(n)
+        with pytest.raises(ValueError, match='nothing in it'):
+            u.remove_subtree(leaves[-1])
         return u
 
-    def test_identity_scale_keeps_the_root_values(self):
-        out = self._bare() * Fraction(1, 1)
+    def test_the_last_removal_is_refused_and_the_beat_stays(self):
+        u = self._refused()
+        assert len(u._rt.leaf_nodes) == 1
+        assert u._rt.leaf_nodes != (u._rt.root,)
+        assert u.events['amp'].tolist() == [0.3]
+
+    def test_identity_scale_keeps_the_values(self):
+        out = self._refused() * Fraction(1, 1)
         assert out.events['amp'].tolist() == [0.3]
 
-    def test_modulate_tempo_keeps_the_root_values(self):
-        out = modulate_tempo(self._bare(), '1/4', 120)
+    def test_modulate_tempo_keeps_the_values(self):
+        out = modulate_tempo(self._refused(), '1/4', 120)
         assert out.events['amp'].tolist() == [0.3]
 
-    def test_modulate_tempus_keeps_the_root_values(self):
-        out = modulate_tempus(self._bare(), 1, '2/4')
+    def test_modulate_tempus_keeps_the_values(self):
+        out = modulate_tempus(self._refused(), 1, '2/4')
         assert out.events['amp'].tolist() == [0.3]
 
 
