@@ -1307,8 +1307,9 @@ class CompositionalUnit(TemporalUnit):
 
     Parameters
     ----------
-    span : Union[int, float, Fraction], default=1
-        Number of measures the unit spans
+    span : Union[int, Fraction], default=1
+        Number of measures the unit spans: TemporalUnit's rule (a positive
+        integer or Fraction; bool and every float refused)
     tempus : Union[Meas, Fraction, int, float, str], default='4/4'
         Time signature (e.g., '4/4', Meas(4,4))
     prolatio : Union[tuple, str], default='d'
@@ -1353,7 +1354,7 @@ class CompositionalUnit(TemporalUnit):
     _tree_class = CompositionalTree
 
     def __init__(self,
-                 span     : Union[int, float, Fraction]            = 1,
+                 span     : Union[int, Fraction]                   = 1,
                  tempus   : Union[Meas, Fraction, int, float, str] = _UT_UNSET,
                  prolatio : Union[tuple, str]                      = 'd',
                  beat     : Union[None, Fraction, int, float, str] = None,

@@ -50,6 +50,7 @@ from fractions import Fraction
 import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
+from ..rhythm_trees.rhythm_tree import _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
 
@@ -819,6 +820,48 @@ class Chronon(metaclass=TemporalMeta):
         return self.__str__()
 
 
+def _refuse_ut_span(span, problem):
+    """TemporalUnit's wording of a ``_check_span`` refusal (ruling ON-5).
+
+    The decision is RhythmTree's shared predicate; only the words are this
+    door's, so a caller who wrote ``tempus`` is answered in ``tempus``.
+    None of these messages offers ``int()`` advice: a non-positive value
+    is refused before its type is looked at, and ``int(np.int64(0))`` is
+    still 0.
+    """
+    if problem == 'bool':
+        return ValueError(
+            f"span must be a positive int or Fraction of measures; got "
+            f"bool: {span!r}. A boolean is a type confusion, not a number "
+            f"of measures. Write span=1 for one measure."
+        )
+    if problem == 'non_positive':
+        return ValueError(
+            f"span must be POSITIVE; got {span!r}. A span of 0 has no "
+            f"duration and a negative span runs backwards -- neither is a "
+            f"passage a player could read, and no conversion rescues "
+            f"either. Write a positive whole number of measures, or "
+            f"Fraction(1, 2) for half of one."
+        )
+    if problem == 'float':
+        return ValueError(
+            f"span must be a positive int or Fraction of measures; got "
+            f"{span!r}. Every float span is refused, whole or not -- 2.0 "
+            f"as much as 0.5: the unit's rhythm tree would carry it into "
+            f"every duration as an inexact float, and in a rhythm tree a "
+            f"whole float marks a tie, not a count. Write span=2 for two "
+            f"measures, Fraction(1, 2) for half of one, or say it in the "
+            f"tempus: UT(tempus='2/4') rather than "
+            f"UT(span=0.5, tempus='4/4')."
+        )
+    return ValueError(
+        f"span must be a positive int or Fraction of measures; got "
+        f"{type(span).__name__}: {span!r}. Write span=2 for two measures, "
+        f"Fraction(1, 2) for half of one, or say it in the tempus: "
+        f"UT(tempus='2/4')."
+    )
+
+
 class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     """
     A rhythmic structure bound to a tempo, producing real-time events.
@@ -851,12 +894,13 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     Parameters
     ----------
     span : int or Fraction, optional
-        Number of measures. Must be positive. ``float`` is refused: it is
-        passed through to :class:`~klotho.chronos.rhythm_trees.RhythmTree`
-        unconverted and only fails there, long after the unit has reported a
-        duration. A non-integer ``Fraction`` is accepted and means what it
-        says — ``span=Fraction(1, 2)`` on a ``4/4`` is the same unit as
-        ``tempus='2/4'``. Default is 1.
+        Number of measures. Must be positive. Any integer is accepted (numpy
+        integers included, stored as ``int``). A non-integer ``Fraction`` is
+        accepted and means what it says — ``span=Fraction(1, 2)`` on a
+        ``4/4`` is the same unit as ``tempus='2/4'``. ``bool`` and every
+        float, ``2.0`` included, are refused. This is the same rule
+        :class:`~klotho.chronos.rhythm_trees.RhythmTree` applies, decided
+        by one shared predicate (ruling ON-5). Default is 1.
     tempus : Meas, Fraction, int, float, or str, optional
         The time signature. Default is ``'4/4'``.
     prolatio : tuple or str, optional
@@ -891,86 +935,20 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
 
         self._type   = None
 
-        # `span` was never validated, and the hint above used to advertise
-        # `float` -- which is the one type that cannot work. It is passed
-        # through unconverted to `RhythmTree(span=Meas(tempus).numerator *
-        # span)`, so a float builds, reports a plausible `.duration`, and
-        # only dies on the first `.events` read, deep inside the tree, with
-        # "'float' object has no attribute 'numerator'". Zero and negative
-        # never raised at all: `UT(span=-1).duration` was -4.0, a backwards
-        # real duration that flows into sequences and blocks as an
-        # overlapping timeline. A non-integer Fraction is DELIBERATELY still
-        # accepted -- it is exact all the way down and is event-for-event
-        # identical to writing the tempus you mean.
-        #
-        # ONE predicate, TWO unrelated refusals -- and they get TWO raises.
-        # A single message covering both was measured saying, to
-        # `span=np.int64(0)`, `span=np.int64(-3)`, `span=0` and `span=-3`
-        # alike: "the value itself is fine and RhythmTree accepts it; only
-        # this check is narrow, so wrap it: span=int(...)". Every clause of
-        # that is false on the non-positive branch. `int(np.int64(0))` is
-        # `0`, which this same guard refuses again, so the prescribed wrap
-        # cannot work; and "RhythmTree accepts it" is true only in the sense
-        # that RhythmTree does not validate `span` AT ALL -- which is
-        # SPAN-1's live silent-corruption door, not a reassurance.
-        #
-        # SIGN IS CHECKED FIRST for anything numeric, precisely so that a
-        # non-positive numpy integer never receives the int() advice that
-        # cannot help it. Every numpy scalar integer and float registers as
-        # `numbers.Real`, which is the case that mattered; `Decimal` is
-        # `numbers.Number` but not `Real`, and it orders against 0 too, so
-        # the predicate is the wider one. `complex` is a Number and does NOT
-        # order -- it raises TypeError inside the comparison, so the
-        # comparison is guarded and such a value falls through to the type
-        # branch, where it belongs. A str, a Meas, or a numpy ARRAY is not a
-        # Number at all and never reaches the comparison.
-        _non_positive = False
-        if isinstance(span, numbers.Number):
-            try:
-                _non_positive = span <= 0
-            except TypeError:
-                _non_positive = False
-        if _non_positive:
-            raise ValueError(
-                f"span must be POSITIVE; got {span!r}. A span of 0 has no "
-                "duration and a negative span runs backwards -- neither is a "
-                "passage a player could read, and no conversion rescues "
-                "either: int(np.int64(0)) is still 0 and lands right back "
-                "here. Note that RhythmTree does NOT validate span, so it "
-                "builds what this refuses and says nothing: "
-                "RhythmTree(span=0, meas='4/4', subdivisions=(1, 1)) has "
-                "durations (0, 0), and span=-3 gives (-3/2, -3/2) -- a "
-                "zero-length or backwards tree, raising nothing (docket "
-                "SPAN-1). Write a positive whole number of measures, or "
-                "Fraction(1, 2) for half of one."
-            )
-
-        # The TYPE branch, and the only place the numpy sentence belongs.
-        # `isinstance(np.int64(2), (int, Fraction))` is False while
-        # `np.random.randint(1, 5)` returns `np.int64` directly -- so the
-        # commonest way to arrive here is not a float at all. A numpy int is
-        # NOT the float hazard: it is `numbers.Integral` and carries
-        # `.numerator`, so `RhythmTree(span=np.int64(2), ...)` builds and
-        # evaluates correctly, and RT and UT therefore disagree about the
-        # same value. Whether this predicate should be widened to
-        # `numbers.Integral` is a behaviour question and is NOT settled here.
-        # Having passed the sign check above, anything reaching this message
-        # is positive, so `int()` really is a working way out of it.
-        if not isinstance(span, (int, Fraction)):
-            raise ValueError(
-                "span must be a positive int or Fraction of measures; got "
-                f"{span!r}. A float span is never converted -- it reaches "
-                "RhythmTree intact and dies with \"'float' object has no "
-                "attribute 'numerator'\" the first time you read .events, "
-                "after the unit has already reported a duration. Write "
-                "span=2 for two measures, Fraction(1, 2) for half of one, or "
-                "say it in the tempus: UT(tempus='2/4') rather than "
-                "UT(span=0.5, tempus='4/4'). If this is a numpy integer -- "
-                "np.random.randint and the numpy-backed generators all "
-                "return np.int64, not int -- the value itself is a whole "
-                "number of measures and RhythmTree takes it; only this check "
-                "is narrow, so wrap it: span=int(np.random.randint(1, 5))."
-            )
+        # ONE span rule for both doors (ruling ON-5): `_check_span` is the
+        # predicate RhythmTree's constructor also calls, so the two cannot
+        # disagree about the same value again. Only the DECISION is shared;
+        # the wording below is this door's own, in `tempus` terms (the RT-30
+        # precedent). History: a float span used to build, report a
+        # duration, and die on the first `.events` read; `span=-1` reported
+        # a -4.0 s duration; `True` built a one-bar unit (AUD-96); and a
+        # numpy integer -- what `np.random.randint` returns -- was refused
+        # while RhythmTree took it. Now a numpy integer is accepted and
+        # stored as `int`, a bool is refused, and so is every float.
+        checked, problem = _check_span(span)
+        if problem is not None:
+            raise _refuse_ut_span(span, problem)
+        span = checked
 
         # Attribution (NEW-39's prerequisite, ruled with LAYER-5): record
         # which tempo slots were explicitly given. Only the constructor
@@ -1498,7 +1476,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
             if rng.uniform() < probability:
                 self.make_rest(leaf)
 
-    def _set_rt(self, span:int, tempus:Union[Meas,Fraction,str], prolatio:Union[tuple,str]) -> RhythmTree:
+    def _set_rt(self, span:Union[int,Fraction], tempus:Union[Meas,Fraction,str], prolatio:Union[tuple,str]) -> RhythmTree:
         tree_cls = self._tree_class
         match prolatio:
             case tuple():
@@ -1810,8 +1788,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         other : Fraction, Meas, str, or float
             The scaling factor. Must be strictly positive. A ``str`` is
             read as a fraction (``'3/2'``); a ``float`` is snapped by
-            ``limit_denominator(10**6)``. A bare ``int`` is REFUSED -- see
-            Raises.
+            ``limit_denominator(10**6)``. A bare integer -- ``int``,
+            ``bool`` or a numpy integer -- is REFUSED; see Raises.
 
         Returns
         -------
@@ -1821,7 +1799,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         Raises
         ------
         TypeError
-            If *other* is a bare ``int``. ``ut * 3`` has two honest
+            If *other* is a bare integer (any ``numbers.Integral``, so
+            ``np.int64(3)`` too -- AUD-95). ``ut * 3`` has two honest
             readings -- three copies (Python's sequence convention, and
             :meth:`repeat` ships it) or three times as long (arithmetic) --
             so Klotho refuses to guess and names both.
@@ -1836,7 +1815,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         >>> (ut * Fraction(3, 2)).bpm
         60
         """
-        if isinstance(other, int):  # bool included, deliberately
+        # bool included, deliberately. `numbers.Integral`, not `int`: a
+        # numpy integer used to miss this test, fall through to
+        # NotImplemented, and let numpy iterate the unit and report a type
+        # error about `Chronon` (AUD-95).
+        if isinstance(other, numbers.Integral):
             raise TypeError(
                 f"TemporalUnit * {other!r} is ambiguous and Klotho will not "
                 f"guess: it could mean {other} copies of the unit -- write "
@@ -1871,15 +1854,17 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         The same tempus rewrite as :meth:`__mul__`, so ``4/4`` divided by
         3/2 is written ``8/12`` and the bpm never moves.
 
-        A bare ``int`` IS accepted here, unlike in :meth:`__mul__`: the
+        A bare integer IS accepted here, unlike in :meth:`__mul__`: the
         refusal there exists only because :meth:`repeat` gives ``*`` a
         second reading, and division has no such reading. ``ut / 2`` can
-        only mean "half as long".
+        only mean "half as long". Numpy integers are integers here too, so
+        the two operators agree about what an integer is (AUD-95).
 
         Parameters
         ----------
         other : Fraction, Meas, int, str, or float
-            The divisor. Must be strictly positive.
+            The divisor. Must be strictly positive. Any
+            ``numbers.Integral`` counts as ``int``.
 
         Returns
         -------
@@ -1892,9 +1877,10 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         ValueError
             If *other* is negative.
         """
-        if isinstance(other, (Meas, Fraction, float, int)):
-            divisor = self._exact_scale_factor(
-                other if not isinstance(other, int) else Fraction(other))
+        if isinstance(other, numbers.Integral):
+            other = Fraction(int(other))
+        if isinstance(other, (Meas, Fraction, float)):
+            divisor = self._exact_scale_factor(other)
             if divisor == 0:
                 raise ZeroDivisionError("division by zero")
             return self._scaled(1 / divisor)
