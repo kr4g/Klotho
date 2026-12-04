@@ -77,7 +77,9 @@ class Instrument:
         self._name = name
         if pfields is None:
             pfields = {}
-        self._pfields = pfields if isinstance(pfields, SafeDict) else SafeDict(pfields)
+        # Copy even a SafeDict (``other.pfields`` is one): keeping the caller's
+        # dict would let a later edit to it change these defaults.
+        self._pfields = pfields.copy() if isinstance(pfields, SafeDict) else SafeDict(pfields)
 
     @property
     def name(self):
@@ -86,7 +88,12 @@ class Instrument:
 
     @property
     def pfields(self):
-        """dict : Copy of the instrument's default parameter fields."""
+        """SafeDict : Copy of the instrument's default parameter fields.
+
+        The copy keeps the fixed key set: writing an unknown key to it
+        raises ``KeyError``. Writing to the copy does not change the
+        instrument.
+        """
         return self._pfields.copy()
 
     def __eq__(self, other):
@@ -463,7 +470,8 @@ class Effect:
         self._uid = uuid4().hex[:12]
         if pfields is None:
             pfields = {}
-        self._pfields = pfields if isinstance(pfields, SafeDict) else SafeDict(pfields)
+        # Copy even a SafeDict, as Instrument does.
+        self._pfields = pfields.copy() if isinstance(pfields, SafeDict) else SafeDict(pfields)
 
     @property
     def name(self):
@@ -477,7 +485,12 @@ class Effect:
 
     @property
     def pfields(self):
-        """dict : Copy of the effect's default parameter fields."""
+        """SafeDict : Copy of the effect's default parameter fields.
+
+        The copy keeps the fixed key set: writing an unknown key to it
+        raises ``KeyError``. Writing to the copy does not change the
+        effect.
+        """
         return self._pfields.copy()
 
     def __eq__(self, other):

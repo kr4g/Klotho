@@ -128,9 +128,13 @@ class TestKitDunderProtocol:
         kit = Kit({'kick': KICK, 'snare': SNARE})
         assert kit['voice'] == 'kick'
 
-    def test_getitem_missing_pfield_returns_none(self):
+    def test_getitem_missing_pfield_or_member_raises_keyerror(self):
+        # Neither a member nor a pfield: a mapping lookup of an absent name
+        # raises KeyError, as a dict does (AUD-21(c); was ``None``, which
+        # then flowed silently into lowering).
         kit = Kit({'kick': KICK})
-        assert kit['nonexistent_pfield_or_member'] is None
+        with pytest.raises(KeyError):
+            kit['nonexistent_pfield_or_member']
 
     def test_contains(self):
         kit = Kit({'kick': KICK, 'snare': SNARE})
