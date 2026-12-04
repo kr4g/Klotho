@@ -6,6 +6,8 @@ including linear and exponential lines, arch/swell shapes, and value
 mapping with curve transformations.
 """
 
+import math
+
 import numpy as np
 
 __all__ = [
@@ -13,6 +15,39 @@ __all__ = [
     'arch',
     'map_curve',
 ]
+
+
+def _curve_progress(t, curve):
+    """Shape a progress ``t`` in [0, 1] by ``curve``: (e^(curve t) - 1) / (e^curve - 1).
+
+    Maps 0 to 0 and 1 to 1 for every non-zero finite ``curve``. The direct
+    formula is used wherever it is finite, so ordinary curves answer exactly
+    as they always have. It fails at two extremes (ENV-22): past
+    ``curve`` ~ 709.78, ``e^curve`` overflows and the quotient is inf / inf,
+    NaN; and for ``|curve|`` below ~1.1e-16, ``e^curve - 1`` rounds to 0 and
+    the quotient is 0 / 0, NaN. There the same function is evaluated in a
+    form that cannot overflow:
+
+    - ``curve < 0``: expm1(curve t) / expm1(curve), every exponent <= 0;
+    - ``curve > 0``: multiply top and bottom by e^-curve to get
+      e^(curve (t - 1)) * expm1(-curve t) / expm1(-curve), again every
+      exponent <= 0. It keeps the relative accuracy of tiny results
+      (e^-400 at t = 0.5, curve = 800) that ``1 -`` a reflected curve loses.
+    """
+    # Envelope.at_time calls this once per sample, so the common case stays
+    # cheap: below 709 neither exp can overflow (t <= 1), and the errstate
+    # context (which doubled the cost of Envelope.sample) is entered only for
+    # the curves that need it.
+    if curve < 709.0:
+        denominator = np.exp(curve) - 1
+    else:
+        with np.errstate(over='ignore'):
+            denominator = np.exp(curve) - 1
+    if denominator != 0 and math.isfinite(denominator):
+        return (np.exp(curve * t) - 1) / denominator
+    if curve > 0:
+        return np.exp(curve * (t - 1)) * np.expm1(-curve * t) / np.expm1(-curve)
+    return np.expm1(curve * t) / np.expm1(curve)
 
 def line(start=0.0, end=1.0, steps=100, curve=0.0):
     """
@@ -39,8 +74,7 @@ def line(start=0.0, end=1.0, steps=100, curve=0.0):
         return np.linspace(start, end, steps)
     
     t = np.linspace(0, 1, steps)
-    curved_t = np.exp(curve * t) - 1
-    curved_t = curved_t / (np.exp(curve) - 1)
+    curved_t = _curve_progress(t, curve)
     
     return start + (end - start) * curved_t
 
@@ -183,8 +217,7 @@ def map_curve(value, in_range, out_range, curve=0.0):
         normalized = np.clip((np.asarray(value, dtype=float) - in_start) / in_span, 0.0, 1.0)
 
     if curve != 0:
-        normalized = np.exp(curve * normalized) - 1
-        normalized = normalized / (np.exp(curve) - 1)
+        normalized = _curve_progress(normalized, curve)
 
     out_start, out_end = out_range
     return out_start + normalized * (out_end - out_start) 

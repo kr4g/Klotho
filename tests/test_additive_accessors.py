@@ -91,9 +91,12 @@ class TestEnvelopeCurve:
     def test_curve_is_public(self):
         assert Envelope([0, 1, 0], times=[0.1, 0.9], curve=-4).curve == [-4, -4]
 
-    def test_it_is_the_same_object_the_private_attribute_held(self):
+    def test_it_holds_what_the_private_attribute_holds_as_a_copy(self):
+        # Was `env.curve is env._curve`: the live list was the defect AUD-23
+        # names (writing into it changed the envelope behind its caches).
         env = Envelope([0, 1, 0], times=[0.1, 0.9], curve=-4)
-        assert env.curve is env._curve
+        assert env.curve == [-4, -4]
+        assert env.curve is not env._curve
 
     def test_it_sits_beside_the_other_public_accessors(self):
         env = Envelope([0, 1, 0], times=[0.1, 0.9], curve=[2, -2])

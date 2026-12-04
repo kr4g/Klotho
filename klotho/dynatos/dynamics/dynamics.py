@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 import numpy as np
 from .utils import dbamp
+from ..envelopes.utils.curves import _curve_progress
 
 __all__ = [
     'Dynamic',
@@ -101,7 +102,7 @@ class DynamicRange:
     ----------
     min_dynamic : float, optional
         Minimum decibel value for the quietest dynamic (default is -60).
-        Must be finite.
+        Must be finite and strictly below ``max_dynamic``.
     max_dynamic : float, optional
         Maximum decibel value for the loudest dynamic (default is -3).
         Must be finite.
@@ -114,8 +115,9 @@ class DynamicRange:
     Raises
     ------
     ValueError
-        If fewer than two markings are given, or if ``min_dynamic``,
-        ``max_dynamic`` or ``curve`` is NaN or infinite.
+        If fewer than two markings are given; if ``min_dynamic``,
+        ``max_dynamic`` or ``curve`` is NaN or infinite; or if
+        ``min_dynamic`` is not strictly below ``max_dynamic``.
 
     Examples
     --------
@@ -149,6 +151,16 @@ class DynamicRange:
                              ('curve', curve)):
             if not math.isfinite(float(number)):
                 raise ValueError(f"{name} must be a finite number; got {number!r}")
+        # The markings run from the quietest to the loudest, so the range has
+        # to rise (ENV-26). An inverted one made ppp louder than fff, and a
+        # flat one gave every marking the same level; both constructed and
+        # answered without complaint.
+        if not float(min_dynamic) < float(max_dynamic):
+            raise ValueError(
+                f"min_dynamic must be strictly below max_dynamic, so that the "
+                f"quietest marking is quieter than the loudest; got "
+                f"min_dynamic={min_dynamic!r}, max_dynamic={max_dynamic!r}"
+            )
         self._min_db = min_dynamic
         self._max_db = max_dynamic
         self._curve = curve
@@ -202,7 +214,7 @@ class DynamicRange:
             if self._curve == 0:
                 curved_pos = normalized_pos
             else:
-                curved_pos = (np.exp(self._curve * normalized_pos) - 1) / (np.exp(self._curve) - 1)
+                curved_pos = _curve_progress(normalized_pos, self._curve)
                 
             db_value = min_db + curved_pos * (max_db - min_db)
             result[dyn] = Dynamic(dyn, db_value)
@@ -268,7 +280,7 @@ class DynamicRange:
         if self._curve == 0:
             curved_pos = position
         else:
-            curved_pos = (np.exp(self._curve * position) - 1) / (np.exp(self._curve) - 1)
+            curved_pos = _curve_progress(position, self._curve)
             
         db_value = min_db + curved_pos * (max_db - min_db)
 

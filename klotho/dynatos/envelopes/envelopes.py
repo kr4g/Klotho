@@ -14,6 +14,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from .utils.curves import _curve_progress
+
 __all__ = [
     'Envelope',
 ]
@@ -29,13 +31,45 @@ def _exact(x):
 # An envelope's total duration has to be a float.
 _FLOAT_MAX = Fraction(sys.float_info.max)
 
+
+def _per_segment(arg):
+    """``arg`` as a per-segment list, or None if it is one value for all.
+
+    A list, a tuple or an ndarray of one or more dimensions is a sequence; a
+    0-d array is a number. An ndarray used to be taken for a single value and
+    copied once per segment, so it never reached the length check below and
+    died on the first finiteness test with a raw TypeError that named
+    neither argument -- whatever its length, including the right one (AF35-25).
+    """
+    if isinstance(arg, np.ndarray):
+        return arg.tolist() if arg.ndim > 0 else None
+    if isinstance(arg, (list, tuple)):
+        return [_number(x) for x in arg]
+    return None
+
+
+def _number(x):
+    """``x``, with a 0-d ndarray unwrapped to the Python number it holds.
+
+    A 0-d array is one number, but a MUTABLE one. Stored as given, the
+    caller's own array sat inside the envelope (as a scalar ``times`` or
+    ``curve``, in every segment at once), so writing into it changed the
+    envelope behind both caches -- the AUD-23 hybrid by another door.
+    """
+    if isinstance(x, np.ndarray) and x.ndim == 0:
+        return x.item()
+    return x
+
 class Envelope:
     """
     A flexible envelope generator for time-varying parameter control.
     
     The Envelope class creates smooth transitions between a series of values
     over specified time durations, with support for curve shaping, normalization,
-    and scaling. The envelope is immutable after construction.
+    and scaling. The envelope is immutable after construction: ``values``,
+    ``times`` and ``curve`` hand out copies, so writing into the list one of
+    them returns changes nothing, and a 0-d array passed in is stored as the
+    number it holds, so writing into that array later changes nothing either.
     
     Parameters
     ----------
@@ -43,15 +77,16 @@ class Envelope:
         List of breakpoint values to interpolate between. At least two are
         required, since an envelope interpolates between breakpoints. Every
         value must be finite.
-    times : float or list, optional
+    times : float or sequence, optional
         Duration(s) for each segment, which must be finite and non-negative.
-        If a single value, all segments use the same duration. If a list, must
-        have one fewer element than values. Default is 1.0.
-    curve : float or list, optional
+        If a single value, all segments use the same duration. If a sequence
+        (a list, a tuple or a 1-D array), it must have one fewer element than
+        values. Default is 1.0.
+    curve : float or sequence, optional
         Curve shape for each segment, which must be finite. 0 = linear,
         negative = exponential, positive = logarithmic. If a single value, all
-        segments use the same curve; if a list, it must have one fewer element
-        than values. Default is 0.0.
+        segments use the same curve; if a sequence (a list, a tuple or a 1-D
+        array), it must have one fewer element than values. Default is 0.0.
     warp : str, optional
         Interpolation domain for all segments: ``'lin'`` (default)
         interpolates values linearly; ``'exp'`` interpolates in the
@@ -76,7 +111,7 @@ class Envelope:
     ------
     ValueError
         If fewer than two values are given; if a supplied ``times`` or
-        ``curve`` list does not have exactly one entry per segment; if any
+        ``curve`` sequence does not have exactly one entry per segment; if any
         segment time or ``time_scale`` is negative, NaN or infinite; if the
         total duration (the sum of the times, times ``time_scale``) exceeds
         the largest float; if any value (after normalization and scaling),
@@ -99,7 +134,8 @@ class Envelope:
     def __init__(self, values, times=1.0, curve=0.0, warp='lin',
                  normalize_values=False, normalize_times=False,
                  value_scale=1.0, time_scale=1.0):
-        values = list(values)
+        values = [_number(v) for v in values]
+        time_scale = _number(time_scale)
         # An envelope interpolates BETWEEN breakpoints, so fewer than two of
         # them describes no segment. `Envelope([])` used to construct happily
         # and then raise IndexError on the first `at_time`, a page away from
@@ -111,10 +147,14 @@ class Envelope:
                 f"segment; got {len(values)}"
             )
 
-        times_given_as_list = isinstance(times, (list, tuple))
-        times = list(times) if times_given_as_list else [times] * n_segments
-        curve_given_as_list = isinstance(curve, (list, tuple))
-        curve = list(curve) if curve_given_as_list else [curve] * n_segments
+        times_list = _per_segment(times)
+        times_given_as_list = times_list is not None
+        times = (times_list if times_given_as_list
+                 else [_number(times)] * n_segments)
+        curve_list = _per_segment(curve)
+        curve_given_as_list = curve_list is not None
+        curve = (curve_list if curve_given_as_list
+                 else [_number(curve)] * n_segments)
 
         # A caller-supplied list has to match the segment count exactly. Too
         # many times silently LENGTHENED the envelope (total_time grew and the
@@ -354,20 +394,26 @@ class Envelope:
         env._segment_state()
         return env
     
+    # The three list accessors return COPIES (AUD-23). Handing out the
+    # internal lists made `env.values[1] = 0.2` rewrite the envelope behind
+    # both caches: times already queried kept their old answers, new times got
+    # the new ones, and total_time stayed with the old boundaries -- one object
+    # answering as two envelopes at once, with no error. Copies make the
+    # documented immutability true, which is what the caches assume.
     @property
     def values(self):
-        """List of breakpoint values."""
-        return self._values
+        """List of breakpoint values (a copy)."""
+        return list(self._values)
     
     @property
     def times(self):
-        """List of segment durations."""
-        return self._times
+        """List of segment durations (a copy)."""
+        return list(self._times)
     
     @property
     def curve(self):
-        """List of per-segment curve factors (0 = linear)."""
-        return self._curve
+        """List of per-segment curve factors, 0 = linear (a copy)."""
+        return list(self._curve)
 
     @property
     def warp(self):
@@ -383,7 +429,8 @@ class Envelope:
         """Precomputed (scaled_times, cumulative_boundaries, total).
 
         Envelopes are immutable after construction (values/times/scale are
-        only written in ``__init__``), so this is computed once — at_time
+        only written in ``__init__``, and the public accessors hand out
+        copies, so no caller can reach the lists), so this is computed once — at_time
         used to re-sum total_time twice and rebuild the scaled-times list
         on every call.
 
@@ -569,7 +616,10 @@ class Envelope:
             if curve_val == 0:
                 progress = segment_progress
             else:
-                progress = (np.exp(curve_val * segment_progress) - 1) / (np.exp(curve_val) - 1)
+                # The one curve rule shared with line, map_curve and
+                # DynamicRange: the direct formula wherever it is finite,
+                # an overflow-free form where it is not (ENV-22).
+                progress = _curve_progress(segment_progress, curve_val)
 
             if self._warp == 'exp':
                 value = start_val * (end_val / start_val) ** progress
@@ -601,18 +651,22 @@ class Envelope:
         Raises
         ------
         TypeError
-            If *times* is not iterable. A scalar used to reach the list
-            comprehension and surface as ``'float' object is not iterable``,
-            which names neither the method nor the alternative.
+            If *times* is not iterable, including a 0-d array. A scalar used
+            to reach the list comprehension and surface as ``'float' object is
+            not iterable``, which names neither the method nor the
+            alternative; a 0-d array has ``__iter__`` and got past the old
+            ``hasattr`` guard to ``iteration over a 0-d array`` (AF35-25).
         ValueError
             If any time is outside the envelope duration, or is NaN.
         """
-        if not hasattr(times, '__iter__'):
+        try:
+            times = iter(times)
+        except TypeError:
             raise TypeError(
                 f"sample() expects an iterable of times, got "
                 f"{type(times).__name__} ({times!r}); use at_time() for a "
                 f"single time"
-            )
+            ) from None
         at = self._at_time_uncached
         return [at(float(t)) for t in times]
 

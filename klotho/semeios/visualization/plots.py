@@ -15,6 +15,7 @@ from klotho.tonos.pitch import Contour
 
 from klotho.dynatos.dynamics import DynamicRange
 from klotho.dynatos.envelopes import Envelope
+from klotho.dynatos.envelopes.utils.curves import _curve_progress
 from klotho.thetos.composition.compositional import CompositionalUnit
 from klotho.thetos.composition.score import Score
 from klotho.thetos.parameters.parameter_tree import ParameterTree
@@ -1769,7 +1770,9 @@ def _plot_dynamic_range(dynamic_range: DynamicRange, mode: str = 'db', figsize=(
         if dynamic_range.curve == 0:
             curved_pos = norm_pos
         else:
-            curved_pos = (np.exp(dynamic_range.curve * norm_pos) - 1) / (np.exp(dynamic_range.curve) - 1)
+            # The rule DynamicRange itself uses, so the drawn curve cannot
+            # disagree with the markings (a NaN here is dropped silently).
+            curved_pos = _curve_progress(norm_pos, dynamic_range.curve)
         
         value = min_val + curved_pos * (max_val - min_val)
         y[i] = value
