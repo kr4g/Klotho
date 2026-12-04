@@ -29,9 +29,13 @@ class Bind:
     Parameters
     ----------
     fn : callable
-        Evaluated at read time. May take no arguments, or one argument —
-        the node's ``DistributionContext`` (same context plain callables
-        receive in ``set_pfields``).
+        Evaluated at read time, by the same rule plain callables follow in
+        ``set_pfields``: it receives the node's ``DistributionContext`` if
+        it has a positional parameter without a default (``lambda c: ...``),
+        and is called with no arguments otherwise (``lambda ch=ch: ...``).
+        ``set_pfields`` documents the whole rule, ``*args`` included. A
+        callable that rule refuses raises its TypeError when a node first
+        reads the Bind, not when the Bind is set.
 
     Examples
     --------

@@ -21,6 +21,7 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 import copy
+import functools
 import inspect
 import warnings
 import weakref
@@ -886,35 +887,358 @@ def _build_pfield_context(uc, node: int, index: int, total: int, is_rest: bool) 
     return uc._build_node_context(node, index, total)
 
 
-_CALLABLE_ARITY_MEMO = weakref.WeakKeyDictionary()
+# --- Which distributed callables receive the DistributionContext -----------
+#
+# One rule, one memoized helper, three call sites (Bind resolution,
+# ``_distribute_to_targets`` and the callable branch of ``set_instrument``).
+# Provisional ruling ON-3 (docket AF3-7, awaiting Ryan):
+#
+#   A callable receives the context if and only if it has a positional
+#   parameter WITHOUT a default, or a ``*args`` parameter and no defaulted
+#   positional. Keyword-only parameters and ``**kwargs`` never count; a
+#   callable whose signature cannot be inspected is called with no arguments.
+#
+# That is Python's own meaning of a default: a defaulted parameter is filled
+# only when the caller has something for it. So the loop-capture idiom
+# ``lambda ch=ch: ...`` is called with no arguments and keeps ``ch``, the
+# corpus spelling ``lambda c, ch=ch: ...`` receives the context in ``c``, and
+# bound methods such as ``ens.pick`` (``family=None``) and
+# ``ens.drums.pick`` (``*, rng=None``) are zero-argument draws. The rule this
+# replaced counted defaulted positional SLOTS, so ``ctx`` landed in ``ch``.
+#
+# Three diagnostics come with it: a teaching TypeError before any call when
+# the chosen call cannot bind (or the shape is ambiguous); a note on a
+# TypeError/AttributeError the callable itself raises; and one UserWarning
+# per callable for the old ``lambda c=None:`` spelling, which now receives
+# nothing -- whether it is a function, a bound method, a functools.partial,
+# a class or a callable object.
+
+_CONTEXT_CALL_MEMO = weakref.WeakKeyDictionary()
+# Bound methods are new objects on every attribute access, so they are
+# memoized on their underlying function (every binding of one function has
+# the same bound signature). A separate table keeps an unbound function
+# passed directly from sharing an entry with its bound form.
+_BOUND_CONTEXT_CALL_MEMO = weakref.WeakKeyDictionary()
+# A callable that cannot key a dict (a dataclass instance with __call__ has
+# __hash__ = None) is memoized on its identity: id(fn) -> (weakref, plan).
+# The weakref's callback drops the entry when fn is collected, so a reused
+# id never reads another callable's plan.
+_IDENTITY_CONTEXT_CALL_MEMO = {}
+# A callable that cannot be weakly referenced (an object of a class with
+# __slots__ and no __weakref__) is planned again on every call, because
+# keeping its plan would pin it. Its warning is remembered here by its text,
+# which names the definition site, so the warning is still given once.
+_WARNED_UNKEPT_PLANS = set()
+
+_SPELLINGS = (
+    "To receive the context, give the callable one positional parameter "
+    "without a default: lambda c, ch=ch: ... ; to receive nothing, give "
+    "every parameter a default: lambda ch=ch: ..."
+)
+
+
+class _ContextCall:
+    """How Klotho calls one distributed callable. See the rule above."""
+
+    __slots__ = ('passes_context', 'refusal', 'warning', 'reason',
+                 'display', 'warned', 'klotho_owned', 'kept')
+
+    def __init__(self, passes_context, reason, display,
+                 refusal=None, warning=None):
+        self.passes_context = passes_context
+        self.reason = reason
+        self.display = display
+        self.refusal = refusal
+        self.warning = warning
+        self.warned = False
+        # False when no memo holds this plan (see _unkept_plan): `warned`
+        # then dies with it, so the warning is remembered by its text.
+        self.kept = True
+        # True when the call fills a Python function defined in Klotho
+        # (Bind.index's and Bind.mfield's wrapper lambdas, ens.pick): that
+        # signature is Klotho's own API, so neither the None-default warning
+        # nor the note on an inner error applies to it.
+        self.klotho_owned = False
+
+
+def _python_function_behind(fn):
+    """The Python function whose parameters a call to *fn* fills, or None.
+
+    Follows a ``functools.partial`` to its ``func``, a bound method to its
+    ``__func__``, a class to its metaclass's Python ``__call__`` or else the
+    ``__init__`` (else ``__new__``) it defines in Python, and a callable
+    object to its class's ``__call__``. None means the call runs compiled
+    code (a numpy method, a builtin).
+    """
+    for _ in range(32):  # partials can nest; bound the walk regardless
+        if isinstance(fn, functools.partial):
+            fn = fn.func
+        elif inspect.ismethod(fn):
+            fn = fn.__func__
+        elif inspect.isfunction(fn):
+            return fn
+        elif isinstance(fn, type):
+            meta_call = getattr(type(fn), '__call__', None)
+            if inspect.isfunction(meta_call):
+                return meta_call
+            for name in ('__init__', '__new__'):
+                member = getattr(fn, name, None)
+                if inspect.isfunction(member):
+                    return member
+            return None
+        else:
+            call = getattr(type(fn), '__call__', None)
+            if not (inspect.isfunction(call) or inspect.ismethod(call)
+                    or isinstance(call, functools.partial)):
+                return None
+            fn = call
+    return None
+
+
+def _callable_name(fn):
+    if isinstance(fn, functools.partial):
+        return f"functools.partial({_callable_name(fn.func)})"
+    name = getattr(fn, '__qualname__', None) or getattr(fn, '__name__', None)
+    if isinstance(name, str):
+        return name
+    return f"{type(fn).__qualname__} object"
+
+
+def _callable_display(fn):
+    """Name a callable for a message: qualname, plus where it was defined."""
+    name = _callable_name(fn)
+    code = getattr(_python_function_behind(fn), '__code__', None)
+    if code is not None:
+        return f"{name} (defined at {code.co_filename}:{code.co_firstlineno})"
+    return name
+
+
+def _is_klotho_module(module):
+    return isinstance(module, str) and (module == 'klotho'
+                                        or module.startswith('klotho.'))
+
+
+def _plan_context_call(fn):
+    target = _python_function_behind(fn)
+    klotho_owned = target is not None and _is_klotho_module(
+        getattr(target, '__module__', None))
+    plan = _plan_context_call_shape(fn, target, klotho_owned)
+    plan.klotho_owned = klotho_owned
+    return plan
+
+
+def _plan_context_call_shape(fn, target, klotho_owned):
+    display = _callable_display(fn)
+    try:
+        sig = inspect.signature(fn)
+    except (ValueError, TypeError):
+        return _ContextCall(False, "its signature cannot be inspected",
+                            display)
+    P = inspect.Parameter
+    params = list(sig.parameters.values())
+    positional = [p for p in params
+                  if p.kind in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)]
+    required = [p.name for p in positional if p.default is P.empty]
+    defaulted = [p for p in positional if p.default is not P.empty]
+    var_positional = next((p.name for p in params
+                           if p.kind is P.VAR_POSITIONAL), None)
+
+    if required:
+        plan = _ContextCall(
+            True, f"its parameter {required[0]!r} has no default", display)
+    elif var_positional is not None and defaulted:
+        names = ', '.join(repr(p.name) for p in defaulted)
+        return _ContextCall(
+            False, "its shape is ambiguous", display,
+            refusal=(
+                f"{display}: signature {sig} is ambiguous as a distributed "
+                f"value. Every named positional parameter has a default "
+                f"({names}), but it also takes *{var_positional}, so Klotho "
+                f"cannot tell whether it wants the node's "
+                f"DistributionContext. {_SPELLINGS} (without "
+                f"*{var_positional})."
+            ),
+        )
+    elif var_positional is not None:
+        plan = _ContextCall(
+            True, f"it takes *{var_positional} and has no defaulted "
+                  f"positional parameter", display)
+    else:
+        if defaulted:
+            names = ', '.join(repr(p.name) for p in defaulted)
+            reason = (f"every positional parameter has a default ({names}), "
+                      f"and a defaulted parameter is filled only when the "
+                      f"caller has something for it")
+        else:
+            reason = "it takes no positional parameter"
+        plan = _ContextCall(False, reason, display)
+
+    try:
+        if plan.passes_context:
+            sig.bind(None)
+        else:
+            sig.bind()
+    except TypeError as exc:
+        call = ("fn(ctx), with the node's DistributionContext as its one "
+                "positional argument" if plan.passes_context
+                else "fn(), with no arguments")
+        plan.refusal = (
+            f"{display}: signature {sig} cannot be used as a distributed "
+            f"value. Klotho calls it once per target node as {call}, because "
+            f"{plan.reason}, and that call cannot bind ({exc}). A "
+            f"distributed callable takes the DistributionContext as its one "
+            f"positional parameter without a default (read ctx.index, "
+            f"ctx.total, ctx.pfields ...), or takes no arguments. "
+            f"{_SPELLINGS}"
+        )
+        return plan
+
+    if not plan.passes_context:
+        # The old spelling for "give me the context" was lambda c=None: ...;
+        # under this rule it receives nothing and takes its None branch.
+        # Flagged whenever the call fills a Python function written outside
+        # Klotho -- a function or lambda, or one reached through a bound
+        # method, a functools.partial, a class or a callable object. A
+        # compiled library method's None default (numpy's
+        # ``rng.random(size=None)``) and Klotho's own documented zero-arg
+        # methods (``ens.pick(family=None)``) are their own API, not a
+        # request for the context.
+        none_defaulted = [p.name for p in defaulted if p.default is None]
+        if none_defaulted and target is not None and not klotho_owned:
+            names = ', '.join(repr(n) for n in none_defaulted)
+            plan.warning = (
+                f"{display} is called with no arguments, so its parameter(s) "
+                f"{names} keep the default None: it does not receive the "
+                f"node's DistributionContext, because {plan.reason}. If it "
+                f"was written to receive the context, drop the default. "
+                f"{_SPELLINGS}"
+            )
+    return plan
+
+
+def _context_call_plan_unchecked(fn):
+    # inspect.signature costs 13-102us per call and target loops used to
+    # re-derive it per node; memoize weakly, so user lambdas are not pinned.
+    if inspect.ismethod(fn):
+        memo, key = _BOUND_CONTEXT_CALL_MEMO, fn.__func__
+    else:
+        memo, key = _CONTEXT_CALL_MEMO, fn
+    try:
+        return memo[key]
+    except KeyError:
+        pass
+    except TypeError:
+        # Unhashable, or not weakly referenceable (a builtin).
+        if memo is _CONTEXT_CALL_MEMO:
+            return _context_call_plan_by_identity(fn)
+        return _unkept_plan(fn)
+    plan = _plan_context_call(fn)
+    try:
+        memo[key] = plan
+    except TypeError:
+        pass
+    return plan
+
+
+def _context_call_plan_by_identity(fn):
+    key = id(fn)
+    entry = _IDENTITY_CONTEXT_CALL_MEMO.get(key)
+    if entry is not None and entry[0]() is fn:
+        return entry[1]
+    try:
+        ref = weakref.ref(fn, lambda _r, key=key, memo=_IDENTITY_CONTEXT_CALL_MEMO:
+                          memo.pop(key, None))
+    except TypeError:
+        return _unkept_plan(fn)
+    plan = _plan_context_call(fn)
+    _IDENTITY_CONTEXT_CALL_MEMO[key] = (ref, plan)
+    return plan
+
+
+def _unkept_plan(fn):
+    """Plan *fn*, which cannot be weakly referenced, without keeping the plan.
+
+    Keeping it would pin *fn*, so it is planned again on the next call. Its
+    warning counts as given if one with the same text was (the text names
+    the definition site): two such objects of one class warn once.
+    """
+    plan = _plan_context_call(fn)
+    plan.kept = False
+    plan.warned = plan.warning in _WARNED_UNKEPT_PLANS
+    return plan
+
+
+def _klotho_caller_stacklevel():
+    """``stacklevel`` that points a warning at the first frame outside Klotho."""
+    import sys
+    level = 1
+    frame = sys._getframe(1)
+    while frame is not None and _is_klotho_module(
+            frame.f_globals.get('__name__')):
+        frame = frame.f_back
+        level += 1
+    return level
+
+
+def _context_call_plan(fn):
+    """Decide, once per callable, how Klotho calls *fn* during distribution.
+
+    Raises the teaching TypeError before any call when the chosen call
+    cannot bind or the shape is ambiguous, and emits the one-time
+    ``lambda c=None:`` UserWarning.
+    """
+    plan = _context_call_plan_unchecked(fn)
+    if plan.refusal is not None:
+        exc = TypeError(plan.refusal)
+        exc._klotho_context_noted = True
+        raise exc
+    if plan.warning is not None and not plan.warned:
+        warnings.warn(plan.warning, UserWarning,
+                      stacklevel=_klotho_caller_stacklevel())
+        # Marked only once warn() returns: a warnings-as-errors filter
+        # raises here, and that callable must raise again on its next use
+        # rather than proceed silently with its None branch.
+        plan.warned = True
+        if not plan.kept:
+            _WARNED_UNKEPT_PLANS.add(plan.warning)
+    return plan
+
+
+def _call_distributed(fn, plan, ctx):
+    """Call *fn* the way *plan* says; annotate a TypeError/AttributeError it raises.
+
+    No note when *fn* is Klotho's own (``plan.klotho_owned``): the error
+    then comes from what that function calls -- Bind.index's ``map(i, n)``,
+    for one -- and the advice about *fn*'s parameters would point the wrong
+    way. Either way the exception is marked, so a distributed callable
+    further out does not annotate it with its own, unrelated call.
+    """
+    try:
+        return fn(ctx) if plan.passes_context else fn()
+    except (TypeError, AttributeError) as exc:
+        if not getattr(exc, '_klotho_context_noted', False):
+            try:
+                if not plan.klotho_owned:
+                    call = ("with the node's DistributionContext as its one "
+                            "positional argument" if plan.passes_context
+                            else "with no arguments")
+                    exc.add_note(
+                        f"Klotho called {plan.display} {call}, because "
+                        f"{plan.reason}. {_SPELLINGS}"
+                    )
+                exc._klotho_context_noted = True
+            except AttributeError:
+                pass
+        raise
 
 
 def _callable_arity(fn):
-    # inspect.signature costs 13-102us per call and target loops used to
-    # re-derive it per node; memoize on the function object (weakly, so
-    # user lambdas are not pinned)
-    try:
-        return _CALLABLE_ARITY_MEMO[fn]
-    except (KeyError, TypeError):
-        pass
-    try:
-        sig = inspect.signature(fn)
-        # count POSITIONAL slots, not required ones: a defaulted positional
-        # (lambda c=None: ...) still wants the context, while the documented
-        # zero-arg bound-method idiom (ens.drums.pick, signature (*, rng=None))
-        # must keep reporting 0 -- so keyword-only and **kwargs never count.
-        _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY,
-                       inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                       inspect.Parameter.VAR_POSITIONAL)
-        arity = len([p for p in sig.parameters.values()
-                     if p.kind in _POSITIONAL])
-    except (ValueError, TypeError):
-        arity = 0
-    try:
-        _CALLABLE_ARITY_MEMO[fn] = arity
-    except TypeError:
-        pass
-    return arity
+    """1 when Klotho passes *fn* the DistributionContext, else 0.
+
+    A report on :func:`_context_call_plan`'s rule that never raises or
+    warns; the call sites use the plan itself.
+    """
+    return 1 if _context_call_plan_unchecked(fn).passes_context else 0
 
 
 def _instrument_shape_error(instrument):
@@ -928,7 +1252,8 @@ def _instrument_shape_error(instrument):
         f"set_instrument got {type(instrument).__name__!r}, which is not a "
         f"usable instrument: {instrument!r}. Accepted: an Instrument or "
         f"Effect instance, a SynthDef name (str), a synth id (int), a "
-        f"Pattern, or a 0-/1-arg callable returning one of those. "
+        f"Pattern, or a callable returning one of those (called once per "
+        f"node, with the node's DistributionContext or with no arguments). "
         f"(An Ensemble family view is not itself an instrument -- call it, "
         f"e.g. ens.drums.pick, or index a member.)"
     )
@@ -1926,11 +2251,11 @@ class CompositionalUnit(TemporalUnit):
                 f"across (uc.root.set_pfields({key}=...)) rather than on the "
                 f"leaves themselves."
             )
+        plan = _context_call_plan(value.fn)
         self._bind_active.add(memo_key)
         try:
             ctx = self._build_node_context(node, index, total)
-            arity = _callable_arity(value.fn)
-            result = value.fn(ctx) if arity >= 1 else value.fn()
+            result = _call_distributed(value.fn, plan, ctx)
         finally:
             self._bind_active.discard(memo_key)
         if isinstance(result, Bind):
@@ -2399,8 +2724,10 @@ class CompositionalUnit(TemporalUnit):
                        if self._rt[n].get('proportion', 1) >= 0]
 
         total = len(targets)
-        arities = {k: _callable_arity(v) for k, v in fields.items()
-                   if callable(v) and not isinstance(v, Pattern)}
+        # Decided before the loop, so a refused callable is refused before
+        # any target is written.
+        plans = {k: _context_call_plan(v) for k, v in fields.items()
+                 if callable(v) and not isinstance(v, Pattern)}
         # batch_writes coalesces cache invalidation across the loop; the
         # incremental effective-cache patch in ParameterLayer keeps a write
         # to target i visible to target i+1's DistributionContext
@@ -2412,8 +2739,8 @@ class CompositionalUnit(TemporalUnit):
                 )
                 resolved = {}
                 for k, v in fields.items():
-                    if callable(v):
-                        resolved[k] = v(ctx) if arities.get(k, 0) >= 1 else v()
+                    if k in plans:
+                        resolved[k] = _call_distributed(v, plans[k], ctx)
                     elif isinstance(v, Pattern):
                         val = next(v)
                         if val is not None:
@@ -2441,7 +2768,15 @@ class CompositionalUnit(TemporalUnit):
             Parameter field names and values. Value types:
 
             - Scalar: set directly on target node(s) (includes tuples, lists, or any non-callable/non-Pattern value)
-            - Callable: evaluated once per target node (0-arg or 1-arg with DistributionContext)
+            - Callable: evaluated once per target node. It receives the
+              node's DistributionContext if it has a positional parameter
+              without a default (``lambda c: ...``, ``lambda c, ch=ch: ...``),
+              or takes ``*args`` and has no defaulted positional parameter;
+              otherwise it is called with no arguments (``lambda ch=ch: ...``,
+              an uncalled ``rng.random``). A callable that this call cannot
+              bind (``lambda i, n: ...``), or one with a defaulted positional
+              parameter and ``*args``, raises TypeError before it is called
+              on any node.
             - Pattern: next() called once per target node
             - Bind: stored as-is; the wrapped callable re-evaluates per
               reading node (descendants created later included)
@@ -2482,7 +2817,15 @@ class CompositionalUnit(TemporalUnit):
         **kwargs
             Meta field names and values. Value types:
             - Scalar: set directly on target node(s)
-            - Callable: evaluated once per target node (0-arg or 1-arg with DistributionContext)
+            - Callable: evaluated once per target node. It receives the
+              node's DistributionContext if it has a positional parameter
+              without a default (``lambda c: ...``, ``lambda c, ch=ch: ...``),
+              or takes ``*args`` and has no defaulted positional parameter;
+              otherwise it is called with no arguments (``lambda ch=ch: ...``,
+              an uncalled ``rng.random``). A callable that this call cannot
+              bind (``lambda i, n: ...``), or one with a defaulted positional
+              parameter and ``*args``, raises TypeError before it is called
+              on any node.
             - Pattern: next() called once per target node
             - Bind: stored as-is; re-evaluates per reading node
         """
@@ -4665,7 +5008,15 @@ class CompositionalUnit(TemporalUnit):
               onto the node, or read them without assigning via that
               object's ``.pfields``.
             - Pattern: next() called once per target node
-            - Callable: evaluated once per target node (0-arg or 1-arg with DistributionContext)
+            - Callable: evaluated once per target node. It receives the
+              node's DistributionContext if it has a positional parameter
+              without a default (``lambda c: ...``, ``lambda c, ch=ch: ...``),
+              or takes ``*args`` and has no defaulted positional parameter;
+              otherwise it is called with no arguments (``lambda ch=ch: ...``,
+              an uncalled ``rng.random``). A callable that this call cannot
+              bind (``lambda i, n: ...``), or one with a defaulted positional
+              parameter and ``*args``, raises TypeError before it is called
+              on any node.
 
             During Pattern/callable distribution, a ``None`` result skips
             that node: its existing binding (or inheritance) is left
@@ -4684,7 +5035,9 @@ class CompositionalUnit(TemporalUnit):
             If a SynthDef name (or SynthDefInstrument-wrapped defName)
             refers to a known effect or infra def. Effect *instances*
             remain accepted: assigning an Effect to nodes automates the
-            insert's parameters via ``set`` events.
+            insert's parameters via ``set`` events. Also raised, before
+            any node is bound, when a callable *instrument* cannot be
+            distributed (see Callable above).
         ValueError
             If the instrument declares a pfield named for a key the unit
             owns or derives (``proportion``, ``tied``, ``metric_duration``,
@@ -4715,8 +5068,8 @@ class CompositionalUnit(TemporalUnit):
                     targets = [n for n in targets
                                if self._rt[n].get('proportion', 1) >= 0]
                 total = len(targets)
-                arity = (None if isinstance(instrument, Pattern)
-                         else _callable_arity(instrument))
+                plan = (None if isinstance(instrument, Pattern)
+                        else _context_call_plan(instrument))
                 with self._rt.batch_writes():
                     for i, n in enumerate(targets):
                         if isinstance(instrument, Pattern):
@@ -4726,7 +5079,7 @@ class CompositionalUnit(TemporalUnit):
                                 self, n, i, total,
                                 is_rest=self._rt[n].get('proportion', 1) < 0
                             )
-                            inst = instrument(ctx) if arity >= 1 else instrument()
+                            inst = _call_distributed(instrument, plan, ctx)
                         if inst is not None:
                             if isinstance(inst, str):
                                 _reject_fx_as_instrument(inst)

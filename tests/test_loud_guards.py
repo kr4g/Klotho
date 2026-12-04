@@ -50,10 +50,24 @@ class TestAddChildRejectsPositionalData:
 
 
 class TestCallableArity:
-    """WL-17 — arity counted required params, so `lambda c=None:` lost its context."""
+    """Which distributed callables receive the DistributionContext.
 
-    def test_defaulted_positional_now_counts(self):
-        assert _callable_arity(lambda c=None: c) == 1
+    WL-17 once made a defaulted positional (`lambda c=None:`) receive the
+    context. Provisional ruling ON-3 (docket AF3-7, awaiting Ryan) reverses
+    that to Python's own meaning of a default -- a defaulted parameter is
+    filled only when the caller has something for it -- because the
+    slot-counting rule put the context into the loop-capture idiom
+    `lambda ch=ch:`. The two WL-17 expectations below flip on purpose, as
+    R19 flipped `test_empty_s`; the expected values are Python's parameter
+    semantics, not the new code's output.
+    """
+
+    def test_defaulted_positional_is_not_filled(self):
+        assert _callable_arity(lambda c=None: c) == 0
+
+    def test_capture_idiom_is_zero_arg(self):
+        ch = [1, 2]
+        assert _callable_arity(lambda ch=ch, d=None: ch) == 0
 
     def test_plain_positional_still_counts(self):
         assert _callable_arity(lambda c: c) == 1
@@ -74,13 +88,14 @@ class TestCallableArity:
     def test_mixed_positional_and_keyword_only(self):
         assert _callable_arity(lambda c, *, k=1: c) == 1
 
-    def test_defaulted_callable_receives_context(self):
-        """The end-to-end bug: the lambda ran, returned a value, saw no context."""
+    def test_defaulted_callable_is_called_without_context_and_warned(self):
+        """`lambda c=None:` is called with no arguments, once per node, and the
+        old spelling is flagged by one UserWarning."""
         uc = CompositionalUnit(tempus='4/4', prolatio=(1, 1, 1, 1), pfields=['amp'])
         seen = []
-        uc.leaves.set_pfields(amp=lambda c=None: (seen.append(c), 0.5)[1])
-        assert all(c is not None for c in seen), "callable was invoked without context"
-        assert len(seen) == 4
+        with pytest.warns(UserWarning, match='DistributionContext'):
+            uc.leaves.set_pfields(amp=lambda c=None: (seen.append(c), 0.5)[1])
+        assert seen == [None, None, None, None]
 
     def test_bound_zero_arg_method_idiom_preserved(self):
         """WL-17's constraint: the pick idiom must keep reporting arity 0."""
