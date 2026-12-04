@@ -45,11 +45,19 @@ class TestControlPreloadContract:
 
     def test_score_ext_install_guard_is_versioned(self):
         """Pages carrying a stale pre-V2 extension from saved outputs must
-        get this build's preload (same lesson as the 10.16 core guard)."""
-        assert "__klothoScoreExtV2" in SCORE_SRC
-        guard = SCORE_SRC.index("__klothoScoreExtV2) return;")
-        marker = SCORE_SRC.index("proto.__klothoScoreExtV2 = true;")
-        assert guard < marker
+        get this build's preload (same lesson as the 10.16 core guard).
+        The guard keys on the NEWEST marker (V3 since the loop-envelope fix,
+        NSP-1/AUD-74) and every older marker is still claimed, so a stale
+        copy running later no-ops."""
+        import re
+        ns = sorted({int(n) for n in re.findall(r"__klothoScoreExtV(\d+)",
+                                                SCORE_SRC)})
+        newest = ns[-1]
+        assert newest >= 3
+        guard = SCORE_SRC.index("__klothoScoreExtV%d) return;" % newest)
+        for n in range(2, newest + 1):
+            marker = SCORE_SRC.index("proto.__klothoScoreExtV%d = true;" % n)
+            assert guard < marker
 
 
 class TestStopFreeVsPurgeContract:

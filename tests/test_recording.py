@@ -675,7 +675,11 @@ class TestGuardMarkersMoveWithBehaviour:
     ``scheduler_score.js`` is the one exception, and deliberately so: its
     guard is a *prototype* flag on ``BrowserScheduler``, so a core bump
     installs a fresh class whose prototype has no flag and the extension
-    re-installs.  Its marker therefore moves with the core's.
+    re-installs.  Its marker usually moves with the core's, but not
+    always: the core can be installed alone (boot_supersonic()), so a saved
+    older extension can land on a fresh class first, and an extension whose
+    own behaviour changed bumps its own marker (V3, loop-mode control
+    envelopes).
     """
 
     _MODULES = {
