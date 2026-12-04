@@ -3095,6 +3095,12 @@ class CompositionalUnit(TemporalUnit):
         default. Only control-mode envelopes allocate handles; bake-mode
         envelopes are one-shot writes with no state to remove.
 
+        Only the PFIELDS are unset. An mfield that shares a name with one of
+        the envelope's pfields -- a synth control named ``speaker`` or
+        ``group`` beside the routing mfield of that name -- is a separate
+        value and stays where the composer put it: removing the envelope
+        does not move a note to another loudspeaker or track.
+
         Parameters
         ----------
         env_id : int or iterable of int
@@ -3123,7 +3129,10 @@ class CompositionalUnit(TemporalUnit):
         for leaf in leaves:
             if leaf not in self._rt:
                 continue
-            self._rt.remove_fields(leaf, desc["pfields"])
+            # pfields only: the namespace-blind ``remove_fields`` took every
+            # same-named mfield with it (docket AUD-140), so a note routed to
+            # loudspeaker 17 fell back to the inherited 12 in silence.
+            self._rt.remove_pfields(leaf, desc["pfields"])
 
     def apply_envelope(self,
                        envelope: Envelope,

@@ -328,8 +328,8 @@ class ParameterLayer(TreeLayer):
         key out of a node payload, checks against this set (ruling R39: a
         derived key is impossible to write, not merely ignored when
         written): ``set_pfields``, ``set_mfields``, ``register_pfields``,
-        ``register_mfields``, ``set_instrument``, ``graft_subtree`` and
-        ``remove_fields``.
+        ``register_mfields``, ``set_instrument``, ``graft_subtree``,
+        ``remove_fields``, ``remove_pfields`` and ``remove_mfields``.
         """
         reserved = set()
         for layer in getattr(tree, '_layers', ()):
@@ -593,8 +593,14 @@ class ParameterLayer(TreeLayer):
         """Delete the given override keys at *node* (descendants revert to inherited values).
 
         Namespace-blind: a name is removed from both namespaces, matching
-        :meth:`get`'s and ``clear_fields``' blindness. Callers that mean
-        one side say so by passing names only that side has.
+        :meth:`get`'s and ``clear_fields``' blindness. A caller that means
+        one side uses :meth:`remove_pfields` or :meth:`remove_mfields`.
+        Passing "names only that side has" is not a way to mean one side:
+        a pfield name the composer chose can always collide with an mfield
+        of the same name, and ``remove_envelope`` did exactly that through
+        this method -- removing an envelope on a synth control named
+        ``speaker`` reset every same-named loudspeaker override under it
+        (docket AUD-140).
 
         This was the ONE field path in this layer that reached into
         ``tree._rx[node]`` without announcing anything to the tree. Every
@@ -628,11 +634,52 @@ class ParameterLayer(TreeLayer):
         """
         keys = list(keys)
         self._reject_reserved_keys(tree, keys, 'field')
+        self._pop_storage_keys(
+            tree, node,
+            [s for k in keys for s in (k, mfield_storage_key(k))])
+
+    def remove_pfields(self, tree, node, keys):
+        """Delete the given PFIELD overrides at *node*; same-named mfields stay.
+
+        The namespace-aware half of :meth:`remove_fields`. A pfield and an
+        mfield of the same name are two independent values (see
+        :meth:`set_mfields`), so deleting one must not delete the other.
+        ``CompositionalUnit.remove_envelope`` deletes through this door: a
+        control envelope bakes its values as pfields, and removing it must
+        leave a leaf's ``speaker`` or ``group`` routing where the composer
+        put it.
+
+        Refused with ValueError, and nothing removed, exactly as
+        :meth:`remove_fields` refuses: a name another layer owns or derives
+        (:meth:`reserved_keys`), and a name beginning with ``'@mf:'`` --
+        that is the storage slot of an mfield, and accepting it here would
+        delete the mfield through the pfield door.
+        """
+        keys = list(keys)
+        self._reject_reserved_keys(tree, keys, 'pfield')
+        self._pop_storage_keys(tree, node, keys)
+
+    def remove_mfields(self, tree, node, keys):
+        """Delete the given MFIELD overrides at *node*; same-named pfields stay.
+
+        Takes plain names (``['group']``, not ``['@mf:group']``) and refuses
+        what :meth:`remove_pfields` refuses.
+        """
+        keys = list(keys)
+        self._reject_reserved_keys(tree, keys, 'mfield')
+        self._pop_storage_keys(tree, node, [mfield_storage_key(k) for k in keys])
+
+    def _pop_storage_keys(self, tree, node, storage_keys):
+        """Pop *storage_keys* from *node*'s payload and announce the delete.
+
+        A delete invalidates what a write invalidates: the effective cache
+        and, through ``tree._invalidate_caches()``, the structure version
+        every memoized consumer -- lowering included -- is keyed on.
+        """
         raw = tree._rx[node]
         if isinstance(raw, dict):
-            for k in keys:
+            for k in storage_keys:
                 raw.pop(k, None)
-                raw.pop(mfield_storage_key(k), None)
         self._effective_cache = None
         tree._invalidate_caches()
 
@@ -866,8 +913,20 @@ class ParameterApiMixin:
         self._param_layer.clear_fields(self, node)
 
     def remove_fields(self, node, keys):
-        """Delete the given override keys at *node*."""
+        """Delete the given override keys at *node*, from BOTH namespaces.
+
+        To delete one side only, use :meth:`remove_pfields` or
+        :meth:`remove_mfields`.
+        """
         self._param_layer.remove_fields(self, node, keys)
+
+    def remove_pfields(self, node, keys):
+        """Delete the given pfield overrides at *node*; same-named mfields stay."""
+        self._param_layer.remove_pfields(self, node, keys)
+
+    def remove_mfields(self, node, keys):
+        """Delete the given mfield overrides at *node*; same-named pfields stay."""
+        self._param_layer.remove_mfields(self, node, keys)
 
     def _resolve_governing_instrument_node(self, node):
         return self._param_layer._resolve_governing_instrument_node(self, node)
