@@ -367,10 +367,15 @@ class Ensemble:
         family : str or None
             Draw from this family; ``None`` draws from all members.
         rng : random.Random or None
-            Source of randomness (module ``random`` if omitted).  The
-            bound method is a zero-arg callable, so it can be handed
-            directly to ``set_instrument(leaves, ens.drums.pick)`` for
-            a fresh draw on every sounding leaf.
+            Source of randomness (module ``random`` if omitted).
+
+        Notes
+        -----
+        The bound method is a zero-arg callable: ``family`` has a default,
+        and distribution never fills a defaulted parameter. So
+        ``set_instrument(leaves, ens.pick)`` draws from all members, and
+        ``set_instrument(leaves, ens.drums.pick)`` from one family, with a
+        fresh draw on every sounding leaf.
         """
         if family is not None:
             return self._family_view(family).pick(rng=rng)

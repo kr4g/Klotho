@@ -555,10 +555,46 @@ total count, structural node data (`id`, `depth`, `sibling_index`,
 `sibling_total`), existing pfield/mfield values, and resolved
 instrument.
 
-Callable distribution supports:
+Which callables receive `ctx` follows Python's own meaning of a
+default: a defaulted parameter is filled only when the caller has
+something for it. One rule serves `set_pfields`, `set_mfields`,
+`set_instrument` and `Bind` (provisional ruling ON-3, docket AF3-7):
 
-- **1-arg callable**: receives `ctx`
-- **0-arg callable**: called with no args
+- **receives `ctx`**: the callable has a positional parameter without a
+  default (`lambda c: ...`, `lambda c, ch=ch: ...`), or takes `*args`
+  and has no defaulted positional parameter.
+- **called with no args**: everything else -- `lambda: ...`, the
+  loop-capture idiom `lambda ch=ch: ...`, an uncalled `rng.random` or
+  `random.gauss`, the bound `ens.pick` / `ens.drums.pick`.
+  Keyword-only parameters and `**kwargs` never count, and a callable
+  whose signature cannot be inspected is called with no args.
+
+`lambda c=None: ...` is therefore called with no args. Klotho emits
+one `UserWarning` per such callable when the call fills Python code
+written outside Klotho: a function or lambda, or one reached through a
+bound method, a `functools.partial`, a class or a callable object. A
+compiled library method's `None` default (numpy's
+`rng.random(size=None)`) and Klotho's own `ens.pick(family=None)` get
+no warning. A callable object that cannot be weakly referenced (its
+class has `__slots__` and no `__weakref__`) is remembered by its
+definition site instead, so several such objects of one class warn
+once between them. Under a warnings-as-errors filter the warning is
+raised on every use of the callable, before its field is written. A
+warning that an `ignore` filter hides counts as given.
+
+`lambda ch=ch, *a: ...` is refused as ambiguous, and so is any
+callable the chosen call cannot bind (`lambda i, n: ...`). The
+`TypeError` is raised before the callable is called on any node, so
+its field is written on no node. Values written earlier in the same
+call stay written: after a refused `set_pfields(amp=0.3, freq=...)`
+every target has `amp=0.3`, and `set(..., inst=...)` binds the
+instrument before it distributes the fields. A `Bind` is checked when
+a node reads it, not when it is set. A `TypeError` or `AttributeError`
+raised inside the callable carries a note naming the call Klotho made
+and why. A callable that is Klotho's own gets no note: the wrapper
+that `Bind.index(map=...)` and `Bind.mfield(map=...)` build receives
+the context correctly, so an error from `map` arrives as Python
+raised it.
 
 (`(index, total)` is not a supported direct signature; use
 `ctx.index` and `ctx.total`.)

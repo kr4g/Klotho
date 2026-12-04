@@ -551,11 +551,11 @@ Constants: `A4_Hz = 440.0`, `A4_MIDI = 69`, `PITCH_CLASSES` (dict).
 
 | Function | Description |
 |---|---|
-| `ratio_to_cents(ratio, round_to=4)` | Frequency ratio → cents |
+| `ratio_to_cents(ratio, round_to=None)` | Frequency ratio → cents (unrounded by default; refuses ratios ≤ 0, inf, NaN) |
 | `cents_to_ratio(cents)` | Cents → frequency ratio |
 | `cents_to_setclass(cent_value, n_tet=12)` | Cents → set-class value in an *n*-TET |
 | `ratio_to_setclass(ratio, n_tet=12)` | Ratio → set-class value in an *n*-TET |
-| `split_partial(interval, n=2)` | Decompose into equave power + remainder |
+| `split_partial(interval, n=2)` | Split an interval into `n` arithmetic steps of harmonics (smallest `k`) |
 | `harmonic_mean(a, b)` | Harmonic mean of two ratios |
 | `arithmetic_mean(a, b)` | Arithmetic mean of two ratios |
 | `harmonic_distance(ratio)` | Tenney harmonic distance of one ratio |
