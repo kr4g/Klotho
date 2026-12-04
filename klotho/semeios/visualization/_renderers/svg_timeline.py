@@ -31,7 +31,9 @@ class SvgTimelineData(SvgFigureData):
 
     Per-step arrays are indexed by the global step index: a DFS traversal
     of the container (units in structural order, leaves in order within
-    each unit).  Animation event converters enumerate identically.
+    each unit).  Animation event converters enumerate identically.  Steps
+    are leaves, not events: a tie continuation is its own step, and
+    ``step_durations`` holds each leaf's own span in seconds.
     """
 
     __slots__ = ('svg_str', 'width_px', 'height_px',
@@ -204,7 +206,11 @@ def _svg_timeline_ratios(container, figsize=None, outlines=True):
         rt = unit._rt
         ratios = rt.durations
         leaf_nodes = rt.leaf_nodes
-        real_durations = unit.durations
+        # One step per LEAF -- the animation converters reserve a step for
+        # every tie continuation too -- so each step lasts its own leaf's
+        # span. Not ``unit.durations``: that counts tie groups, one entry
+        # short per tie, and the leaf walk ran off its end (RETRO-1).
+        leaf_seconds = tuple(leaf.duration for leaf in unit.leaves)
 
         ux0 = tx_px(unit.start)
         ux1 = tx_px(unit.end)
@@ -234,7 +240,7 @@ def _svg_timeline_ratios(container, figsize=None, outlines=True):
             step_element_ids.append([eid])
             step_bright_colors[eid] = bright
             step_base_colors[eid] = color
-            step_durations.append(float(abs(real_durations[i])))
+            step_durations.append(float(leaf_seconds[i]))
 
             hover_texts.append(
                 header + "\n" + _rt_node_tooltip(rt, leaf_nodes[i], unit)

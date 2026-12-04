@@ -13,8 +13,8 @@ reduced opacity.
 Step enumeration contract (mirrored by
 :func:`~klotho.utils.playback.supersonic.converters.convert_score_to_sc_animation_events`):
 items in insertion order; within an item, units in the recursive lane
-DFS order with leaves in rhythm-tree order (rests included); a loose
-Event is one step.
+DFS order with leaves in rhythm-tree order (rests and tie continuations
+included, each lasting its own leaf's span); a loose Event is one step.
 """
 import uuid as _uuid
 from html import escape as _html_escape
@@ -200,7 +200,9 @@ def _svg_score_timeline(score, figsize=None, outlines=True):
         rt = unit._rt
         ratios = rt.durations
         leaf_nodes = rt.leaf_nodes
-        real_durations = unit.durations
+        # Per LEAF, like the steps: ``unit.durations`` counts tie groups and
+        # ran out mid-walk on any tie (RETRO-1). See svg_timeline.
+        leaf_seconds = tuple(leaf.duration for leaf in unit.leaves)
 
         ux0 = tx_px(unit.start)
         ux1 = tx_px(unit.end)
@@ -228,7 +230,7 @@ def _svg_score_timeline(score, figsize=None, outlines=True):
             step_element_ids.append([eid])
             step_bright_colors[eid] = bright
             step_base_colors[eid] = color
-            step_durations.append(float(abs(real_durations[i])))
+            step_durations.append(float(leaf_seconds[i]))
 
             hover_texts.append(
                 header_prefix + "\n" + _rt_node_tooltip(rt, leaf_nodes[i], unit)
