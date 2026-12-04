@@ -1,6 +1,9 @@
 from klotho.utils.algorithms.factors import to_factors
-from typing import Union, List, Tuple, Dict, Set
+from typing import Union, List, Tuple, Dict, Set, Optional
 from collections import namedtuple
+import math
+import numbers
+import sys
 from functools import lru_cache
 from fractions import Fraction
 import numpy as np
@@ -8,6 +11,36 @@ from sympy import Rational, root
 
 A4_Hz   = 440.0
 A4_MIDI = 69
+
+
+def _ratio_from(value) -> Fraction:
+    """Read an interval ratio as an exact Fraction.
+
+    Exact input (int, Fraction, str such as ``'3/2'``) is taken as written. A
+    float's binary expansion does not name the ratio a person meant (``1.1``
+    is not exactly ``11/10``), so a float is read as the simplest ratio near
+    it whose smaller term is at most 10**6: ``1.1`` reads as ``11/10``,
+    ``1.5`` as ``3/2`` and ``0.9`` as ``9/10``. A float below 1 is snapped
+    through its inverse, so the bound falls on the smaller term either way
+    up: a tiny ratio such as ``1e-7`` reads as ``1/10**7``, never as 0.
+
+    The terms come back as Python ints, so numpy integer input cannot wrap
+    around at 2**63 in later arithmetic.
+    """
+    if isinstance(value, numbers.Real) and not isinstance(value, numbers.Rational):
+        x = float(value)
+        if not math.isfinite(x):
+            raise ValueError(f"an interval ratio must be finite; got {value!r}")
+        exact = Fraction(x)
+        if exact == 0:
+            r = exact
+        elif abs(exact) < 1:
+            r = 1 / (1 / exact).limit_denominator()
+        else:
+            r = exact.limit_denominator()
+    else:
+        r = Fraction(value)
+    return Fraction(int(r.numerator), int(r.denominator))
 
 from klotho.utils.data_structures.enums import DirectValueEnumMeta, Enum  
 
@@ -29,41 +62,70 @@ __all__ = [
     'ratios_n_tet'
 ]
 
-def ratio_to_cents(ratio: Union[int, float, Fraction, str], round_to: int = 4) -> float:
+def ratio_to_cents(ratio: Union[int, float, Fraction, str], round_to: Optional[int] = None) -> float:
   """
   Convert a musical interval ratio to cents.
 
-  Cents are a logarithmic unit where 1200 cents equals one octave (2/1).
+  Cents are a logarithmic unit where 1200 cents equals one octave (2/1):
+  ``cents = 1200 * log2(ratio)``.
 
   Parameters
   ----------
   ratio : int, float, Fraction, or str
-      The interval ratio (e.g., ``'3/2'``, ``1.5``).
+      The interval ratio (e.g., ``'3/2'``, ``1.5``). It must be positive and
+      finite. Exact input (int, Fraction, str) is measured exactly, so a
+      ratio too large or too small for a float still has a finite size; a
+      float is measured as the real number it is.
   round_to : int, optional
-      Decimal places to round the result. Default is 4.
+      Decimal places to round the result to. Default is None: no rounding.
+      Round for display, not for arithmetic -- rounded sizes no longer add
+      up exactly when intervals are stacked.
 
   Returns
   -------
   float
-      The interval size in cents.
+      The interval size in cents: positive for a rising interval, negative
+      for a falling one, 0 for the unison.
+
+  Raises
+  ------
+  ValueError
+      If ``ratio`` is zero, negative, infinite or NaN -- such a ratio has no
+      size in cents.
 
   Examples
   --------
-  >>> float(ratio_to_cents('3/2'))
+  >>> ratio_to_cents('3/2', round_to=3)
   701.955
+  >>> ratio_to_cents(2)
+  1200.0
   """
-  # bad...
-  # if isinstance(ratio, str):
-  #   numerator, denominator = map(float, ratio.split('/'))
-  # else:  # assuming ratio is already a float
-  #   numerator, denominator = ratio, 1.0
-  if isinstance(ratio, str):
-    ratio = Fraction(ratio)
-    numerator, denominator = ratio.numerator, ratio.denominator
-  else:  # assuming ratio is already a float/int
-    ratio = Fraction(ratio)
-    numerator, denominator = ratio.numerator, ratio.denominator
-  return round(1200 * np.log2(numerator / denominator), round_to)
+  if isinstance(ratio, numbers.Real) and not isinstance(ratio, numbers.Rational):
+    x = float(ratio)
+    if not math.isfinite(x) or x <= 0:
+      raise ValueError(
+        f"ratio_to_cents needs a positive, finite ratio; got {ratio!r}, which has no size in cents"
+      )
+    cents = 1200.0 * math.log2(x)
+  else:
+    r = Fraction(ratio)
+    if r <= 0:
+      raise ValueError(
+        f"ratio_to_cents needs a positive ratio; got {ratio!r}, which has no size in cents"
+      )
+    p, q = r.numerator, r.denominator
+    try:
+      x = p / q
+    except OverflowError:
+      x = 0.0
+    if math.isfinite(x) and x >= sys.float_info.min:
+      cents = 1200.0 * math.log2(x)
+    else:
+      # Beyond float range: Python's math.log2 is exact-range on ints.
+      cents = 1200.0 * (math.log2(p) - math.log2(q))
+  if round_to is not None:
+    cents = round(cents, round_to)
+  return float(cents)
 
 def cents_to_ratio(cents: float) -> str:
   """
@@ -182,15 +244,22 @@ def split_partial(interval:Union[int, float, Fraction, str], n:int = 2):
     third of a semitone. Only the additive difference is constant; ``[4, 5, 6]``
     is *not* two equal-tempered steps of half a fifth each.
 
-    "Smallest" is ``k``: the search returns the lowest ``a₀`` for which the
-    progression lands exactly on the target interval.
+    "Smallest" is ``k``: the result starts on the lowest ``a₀`` for which the
+    progression lands exactly on the target interval. For a target ``p/q`` in
+    lowest terms that is ``k = q·n / gcd(p − q, q·n)``, with common difference
+    ``(p − q)·k / (q·n)``, so the answer is computed directly and returns at
+    once for any ratio.
 
     Parameters
     ----------
     interval : int, float, Fraction, or str
-        The target interval ratio to subdivide.
+        The target interval ratio to subdivide. Exact input is taken as
+        written. A float is read as the simplest ratio near it whose smaller
+        term is at most 10**6: ``1.1`` means ``11/10`` and ``1e-7`` means
+        ``1/10**7``, because the float's binary expansion does not name the
+        ratio that was meant.
     n : int, optional
-        Number of arithmetic steps. Default is 2.
+        Number of arithmetic steps, at least 1. Default is 2.
 
     Returns
     -------
@@ -210,18 +279,28 @@ def split_partial(interval:Union[int, float, Fraction, str], n:int = 2):
 
     >>> split_partial('5/1', 2)
     result(harmonics=[1, 3, 5], k=1)
+
+    Raises
+    ------
+    TypeError
+        If ``n`` is not an integer.
+    ValueError
+        If ``n`` is less than 1, or a float ``interval`` is infinite or NaN.
     """
     result = namedtuple('result', ['harmonics', 'k'])
 
-    multiplier = Fraction(interval)
-    k = 1
-    while True:
-        d = ((multiplier-1) * k) / n
-        if d.denominator == 1:
-            harmonics = [k + i*int(d) for i in range(n+1)]
-            if Fraction(harmonics[-1], harmonics[0]) == multiplier:
-                return result(harmonics, k)
-        k += 1
+    if isinstance(n, bool) or not isinstance(n, numbers.Integral):
+        raise TypeError(f"split_partial needs a whole number of steps n; got n={n!r}")
+    n = int(n)
+    if n < 1:
+        raise ValueError(f"split_partial needs at least one step, n >= 1; got n={n}")
+
+    multiplier = _ratio_from(interval)
+    p, q = multiplier.numerator, multiplier.denominator
+    k = (q * n) // math.gcd(p - q, q * n)
+    d = ((p - q) * k) // (q * n)
+    harmonics = [k + i * d for i in range(n + 1)]
+    return result(harmonics, k)
 
 def harmonic_mean(a: Union[int, float, Fraction, str], b: Union[int, float, Fraction, str]) -> Fraction:
     """
@@ -280,12 +359,20 @@ def harmonic_distance(ratio: Union[int, float, Fraction, str]) -> float:
     Parameters
     ----------
     ratio : int, float, Fraction, or str
-        The ratio to measure.  Strings like ``'3/2'`` are accepted.
+        The ratio to measure.  Strings like ``'3/2'`` are accepted.  Exact
+        input is measured exactly, however large its terms.  A float is read
+        as the simplest ratio near it whose smaller term is at most 10**6:
+        ``1.2`` is measured as ``6/5`` and ``1e-7`` as ``1/10**7``.
 
     Returns
     -------
     float
         The Tenney height (base-2 logarithm of numerator * denominator).
+
+    Raises
+    ------
+    ValueError
+        If ``ratio`` is zero, or a float ``ratio`` is infinite or NaN.
 
     Examples
     --------
@@ -298,9 +385,12 @@ def harmonic_distance(ratio: Union[int, float, Fraction, str]) -> float:
     >>> harmonic_distance(Fraction(9, 8))
     6.169925001442312
     """
-    r = Fraction(ratio)
+    r = _ratio_from(ratio)
+    if r == 0:
+        raise ValueError("harmonic_distance of a zero ratio is undefined")
     p, q = abs(r.numerator), abs(r.denominator)
-    return float(np.log2(p * q))
+    # math.log2 takes Python ints of any size; numpy overflows past 2**63.
+    return math.log2(p * q)
 
 
 def indigestibility(n: int) -> float:
@@ -325,7 +415,10 @@ def indigestibility(n: int) -> float:
     Raises
     ------
     ValueError
-        If ``n`` is not a positive integer.
+        If ``n`` is not a positive integer.  A number with a fractional
+        part, such as ``2.9`` or ``'5/2'``, is refused rather than
+        truncated; a whole value written another way, such as ``3.0``,
+        ``'3'`` or ``'6/2'``, is accepted as ``3``.
 
     Examples
     --------
@@ -341,6 +434,22 @@ def indigestibility(n: int) -> float:
     >>> round(indigestibility(5), 4)
     6.4
     """
+    # Check before coercing: int(2.9) is 2, a plausible but wrong answer. The
+    # route through Fraction matches klotho.utils.algorithms.ratios
+    # ._as_whole_number, so '3', '6/2' and Fraction(6, 2) keep working.
+    if not isinstance(n, numbers.Integral):
+        try:
+            try:
+                as_fraction = Fraction(n)
+            except TypeError:
+                if not isinstance(n, numbers.Real):
+                    raise
+                as_fraction = Fraction(float(n))   # e.g. sympy.Float
+        except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+            as_fraction = None
+        if as_fraction is None or as_fraction.denominator != 1:
+            raise ValueError(f"indigestibility requires a positive integer, got {n!r}")
+        n = as_fraction.numerator
     n = int(n)
     if n < 1:
         raise ValueError(f"indigestibility requires a positive integer, got {n}")
