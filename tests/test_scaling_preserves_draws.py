@@ -257,9 +257,10 @@ class TestNewlyCreatedLeavesDrawFresh:
     Scaling never creates one -- ``*`` and both modulations rewrite the
     TEMPUS and carry ``prolationis`` verbatim, so the event count is
     invariant (``uc * 2`` is refused outright as ambiguous; ``ut.repeat(2)``
-    is the verb that makes more music). The one shape where the rebuild does
-    add a node is the degenerate root-only source, and even there the single
-    draw is carried rather than re-rolled.
+    is the verb that makes more music). The one shape where the rebuild
+    would add a node is a root-only source, and since RT-26 / provisional
+    ruling ON-6 no removal verb produces one: the last removal is refused,
+    and the draw it would have touched is kept.
     """
 
     @pytest.mark.parametrize('scale', SCALINGS)
@@ -287,26 +288,34 @@ class TestNewlyCreatedLeavesDrawFresh:
         assert fresh[:2] == [6.0, 7.0]       # their own values, not inherited
         assert fresh[2:] == carried[1:]      # the survivors, unchanged
 
-    def test_the_degenerate_root_only_source_keeps_its_one_draw(self):
-        """``prolationis`` reports ``(1,)`` for a stripped unit, so the
-        rebuild has root + one leaf against the source's single node. The
-        draw is carried to both ends of that divergence rather than
-        re-rolled -- see ``_mirror_param_state``."""
+    def test_a_refused_strip_keeps_the_one_draw_through_scaling(self):
+        """This used to strip the unit to its bare root and check the draw
+        survived the degenerate rebuild. RT-26 / provisional ruling ON-6
+        refuses that last removal, so the test now pins what replaced it:
+        the refusal comes BEFORE the unit's Bind-memo invalidation (ON-6
+        part 2 -- measured, a guard placed after it wiped the memo and the
+        next read re-rolled), and scaling the surviving one-beat unit
+        carries the draw rather than re-rolling it."""
         uc = _uc()
-        for leaf in list(uc._rt.leaf_nodes):
+        leaves = list(uc._rt.leaf_nodes)
+        for leaf in leaves[:-1]:
             uc.remove_subtree(leaf)
-        assert uc._rt.leaf_nodes == (uc._rt.root,)
         counter = _Counter()
         uc.set_pfields(uc._rt.root, amp=Bind(counter))
-        drawn = uc.get_pfield(uc._rt.root, 'amp')
-        assert counter.n == 1
+        drawn = _amps(uc)
+        calls = counter.n
+        assert len(drawn) == 1
+
+        with pytest.raises(ValueError, match='nothing in it'):
+            uc.remove_subtree(leaves[-1])
+
+        assert _amps(uc) == drawn
+        assert counter.n == calls
 
         scaled = uc * Fraction(3, 2)
 
-        assert scaled._rt.leaf_nodes != (scaled._rt.root,)
-        assert _amps(scaled) == [drawn]
-        assert scaled.get_pfield(scaled._rt.root, 'amp') == drawn
-        assert counter.n == 1
+        assert _amps(scaled) == drawn
+        assert counter.n == calls
 
 
 class TestTheDeliberateAsymmetryWithCopy:
