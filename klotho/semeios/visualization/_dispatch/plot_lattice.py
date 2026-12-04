@@ -849,7 +849,9 @@ def _plot_lattice(lattice: Lattice, figsize: tuple[float, float] = (12, 12),
     arp : bool, optional
         Arpeggiate chord notes sequentially.
     strum : float, optional
-        Per-note timing offset (0--1) in a chord.
+        Strum spread in a chord, from -1 to 1. 0 is a block chord; a
+        positive value rolls the notes in order (upward when ascending),
+        a negative value rolls them in reverse order (downward).
     direction : str, optional
         ``'u'`` for ascending or ``'d'`` for descending pitch order.
     equaves : int, optional

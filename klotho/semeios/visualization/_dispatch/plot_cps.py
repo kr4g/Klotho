@@ -67,7 +67,9 @@ def _plot_master_set(ms, figsize=(12, 12), node_size=30, text_size=12,
     arp : bool, optional
         Arpeggiate chord notes sequentially instead of block chord.
     strum : float, optional
-        Strum offset (0--1) for per-note timing in a chord.
+        Strum spread in a chord, from -1 to 1. 0 is a block chord; a
+        positive value rolls the notes in order (upward when ascending),
+        a negative value rolls them in reverse order (downward).
     direction : str, optional
         ``'u'`` for ascending or ``'d'`` for descending pitch order.
     amp : float or None, optional
@@ -371,7 +373,9 @@ def _plot_cps(cps: CombinationProductSet, figsize: tuple = (12, 12),
     arp : bool, optional
         Arpeggiate chord notes sequentially instead of block chord.
     strum : float, optional
-        Strum offset (0--1) for per-note timing in a chord.
+        Strum spread in a chord, from -1 to 1. 0 is a block chord; a
+        positive value rolls the notes in order (upward when ascending),
+        a negative value rolls them in reverse order (downward).
     direction : str, optional
         ``'u'`` for ascending or ``'d'`` for descending pitch order.
     dim_reduction : str, optional
