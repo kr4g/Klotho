@@ -453,7 +453,8 @@ class Voicing(RelativePitchCollection):
         ``as_voicing()`` and ``Voicing.from_collection()`` — so a locked
         voice count survives being moved around. Before that it did not,
         and a four-voice texture came back as three with no exception and
-        no warning.
+        no warning. A forward slice ``v[a:b]`` is a Voicing too and keeps
+        the policy (see Notes).
 
         Two more doors produce a Voicing but do NOT read a source policy,
         because they *set* their own: ``fold()`` and ``Chord.voicing()``
@@ -466,6 +467,24 @@ class Voicing(RelativePitchCollection):
         pinned by ``tests/test_af1_voicing_doublings.py``: an enumeration
         that has drifted is worse than none.
 
+    Notes
+    -----
+    Indexing (ruling ON-4, provisional):
+
+    * ``v[i]`` is a :class:`Pitch`.
+    * A forward slice -- ``v[a:b]``, or ``v[a:b:k]`` with ``k > 0`` -- is
+      a ``Voicing`` with this voicing's ``dedupe`` policy, ``equave``,
+      ``interval_type`` and reference pitch. An empty slice is an empty
+      ``Voicing``.
+    * A negative-step slice raises ``ValueError``. The degrees are always
+      stored low to high, so a Voicing has no written voice order to
+      reverse. Use ``v.degrees[::-1]`` for the degrees high to low, or
+      ``play(v, arp=True, dir='d')`` to hear the voices top-down.
+    * A sequence index -- ``v[[2, 0, 1]]``, ``v[Contour(...)]``, a numpy
+      array -- is a ``RelativePitchCollection`` in the order written,
+      because a Voicing would sort that order away. It has no ``dedupe``
+      policy, so its ``as_voicing()`` removes duplicates.
+
     Examples
     --------
     >>> voicing = Voicing(["1/2", "1/1", "3/2", "5/2"])
@@ -475,6 +494,10 @@ class Voicing(RelativePitchCollection):
     >>> voicing = Voicing(["1/1", "1/1", "3/2"])
     >>> voicing.degrees
     [Fraction(1, 1), Fraction(3, 2)]
+
+    >>> doubled = Voicing(["1/1", "1/1", "3/2"], dedupe=False)
+    >>> doubled[0:2].as_voicing().degrees
+    [Fraction(1, 1), Fraction(1, 1)]
     """
     
     def __init__(self, degrees: DegreeList = ["1/1", "5/4", "3/2"],
@@ -663,13 +686,40 @@ class Voicing(RelativePitchCollection):
     def _getitem_single_sonority(self, index: int) -> Pitch:
         return self._calculate_pitch(index)
 
-    def _getitem_slice_sonority(self, index: slice) -> PitchCollectionBase:
-        selected_degrees = self._degrees[index]
-        subset = RelativePitchCollection(list(selected_degrees), self._interval_type_mode, self._equave, self._reference_pitch)
-        subset._equave_cyclic = False
-        return subset
+    def _getitem_slice_sonority(self, index: slice) -> 'Voicing':
+        # Ruling ON-4 (PROVISIONAL): some of a voicing's voices are a
+        # voicing. It used to come back as a bare RelativePitchCollection,
+        # which has no slot for the dedupe policy, so a dedupe=False
+        # doubling survived the slice and died on the next as_voicing()
+        # (AF1-14). indices() validates the step first: zero and
+        # non-integer steps keep Python's own errors.
+        _, _, step = index.indices(len(self._degrees))
+        if step < 0:
+            # dir=, not direction=: the playback kwargs read only dir= today
+            # (AUD-71), so direction='d' would play upward without a word.
+            raise ValueError(
+                "A Voicing has no written voice order: its degrees are "
+                "always stored low to high, so a reversed slice cannot be a "
+                "Voicing and stay reversed. For the degrees high to low use "
+                "v.degrees[::-1]; to hear the voices top-down use "
+                "play(v, arp=True, dir='d')."
+            )
+        # A forward slice of sorted degrees is already sorted, and a
+        # deduped source has nothing left to dedupe, so the constructor
+        # hands back exactly these degrees in this order.
+        return Voicing(
+            list(self._degrees[index]),
+            self._interval_type_mode,
+            self._equave,
+            self._reference_pitch,
+            dedupe=self._dedupe,
+        )
 
     def _getitem_sequence_sonority(self, indices: Sequence[int]) -> PitchCollectionBase:
+        # Deliberately NOT a Voicing (ruling ON-4 part 3): the caller wrote
+        # this order -- an arpeggio cell, a Contour -- and a Voicing would
+        # sort it away. AF1-14 stays open here: as_voicing() on this result
+        # still applies the default dedupe (to be decided with AF1-15).
         selected_degrees = [self._degrees[int(i) if not isinstance(i, int) else i] for i in indices]
         subset = RelativePitchCollection(selected_degrees, self._interval_type_mode, self._equave, self._reference_pitch)
         subset._equave_cyclic = False

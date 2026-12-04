@@ -685,10 +685,12 @@ class RelativePitchCollection(PitchCollectionBase):
         spreads survive. The reference pitch carries over.
 
         Duplicate degrees are removed, EXCEPT when ``self`` is itself a
-        ``Voicing`` built with ``dedupe=False``: that voicing's stored
+        ``Voicing`` built with ``dedupe=False`` (a forward slice of one
+        included, since that slice is a ``Voicing``): that voicing's stored
         policy is carried, so a deliberately doubled voice survives the
         conversion. A collection with no such policy (this base class,
-        ``Chord``, a slice) gets ``Voicing``'s documented default.
+        ``Chord``, a slice of either, a sequence index such as
+        ``voicing[[0, 1, 2]]``) gets ``Voicing``'s documented default.
 
         Returns
         -------
