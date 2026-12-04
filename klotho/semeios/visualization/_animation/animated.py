@@ -1,4 +1,5 @@
 import uuid
+from html import escape as html_escape
 
 from .._shared.svg_shared import _script_json
 from .._cdn import (
@@ -157,7 +158,17 @@ class AnimatedLattice3dFigure:
 
         w = sd.width_px
         h = sd.height_px
-        title_escaped = sd.title.replace("'", "\\'").replace('"', '\\"')
+        # The title lands in two contexts and each needs its own escaping.
+        # This used to backslash-escape quotes for both, which is right for
+        # neither: markup in a title became live elements in the <div> (it
+        # could run script in the notebook), and a ``</script>``, backslash or
+        # line break in it broke out of, or broke, the module script below.
+        # The <div> gets HTML escaping, as the static renderer does
+        # (threejs_lattice._static_threejs_html); the JS literal gets the same
+        # script-safe JSON as every other value embedded in that script.
+        title = sd.title or ''
+        title_html = html_escape(title)
+        title_js = _script_json(title)
 
         threejs_cdn = THREEJS_CDN
         orbit_cdn = THREEJS_ORBIT_CDN
@@ -171,8 +182,8 @@ class AnimatedLattice3dFigure:
     <div id="{wid}_title" style="
         color:white;font-family:Arial,sans-serif;font-size:14px;
         text-align:center;padding:8px 0 4px 0;pointer-events:none;
-        display:{'block' if title_escaped else 'none'};
-    ">{title_escaped}</div>
+        display:{'block' if title_html else 'none'};
+    ">{title_html}</div>
     <canvas id="{wid}_canvas" style="display:block;width:{w}px;height:{h}px;"></canvas>
     <div id="{wid}_tooltip" style="
         display:none;position:absolute;pointer-events:none;top:0;left:0;
@@ -251,7 +262,7 @@ class AnimatedLattice3dFigure:
     var pathSteps = {steps_json};
     var haloData  = {halo_json};
     var audioPayload = {payload_json};
-    var titleText = "{title_escaped}";
+    var titleText = {title_js};
 
     var W = {w}, H = {h};
 
