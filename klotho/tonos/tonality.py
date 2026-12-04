@@ -528,6 +528,15 @@ class Key(Tonality):
 # ----------------------------------------------------------------------
 # Word-level transforms (Rohrmeier's scale-degree rules)
 # ----------------------------------------------------------------------
+def _skip_key(symbol):
+    """The degree a *skip* entry or symbol names; a symbol with no readable
+    numeral is matched as written, so it fails (or not) exactly where it did."""
+    try:
+        return plain(symbol)
+    except ValueError:
+        return symbol
+
+
 def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
     """
     Sprinkle applied dominants over a progression (rule ``X → D(X) X``).
@@ -535,6 +544,12 @@ def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
     Each symbol (except those in *skip*) is preceded, with the given
     probability, by ``dominant + '/' + plain(symbol)``. One pass, no
     recursion — nested dominants come from nesting slashes in *dominant*.
+
+    *skip* is matched on the chord's degree, not its spelling: both sides
+    are compared through :func:`plain`, so the default ``('I', 'i')`` also
+    skips ``'Imaj7'``, ``'I6'`` and ``'i7'``. Case and accidental still
+    count (``'I'`` does not skip ``'i'`` or ``'bI'``). A skipped symbol
+    draws no randomness.
 
     Parameters
     ----------
@@ -544,15 +559,19 @@ def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
         Per-symbol chance of sprouting its dominant.
     dominant : str, optional
         The applied chord. ``'V7'`` (default), ``'viio7'``, ...
-    skip : tuple of str, optional
-        Symbols never tonicized (default: the tonic).
+    skip : str or tuple of str, optional
+        Chords never tonicized, whatever their quality (default: the tonic).
+        A bare string is one entry, so ``skip=('IV')`` skips IV.
     rng : random.Random or int, optional
         Source of randomness (or a seed).
     """
     rng = _coerce_rng(rng)
+    if isinstance(skip, str):
+        skip = (skip,)
+    skip_degrees = {_skip_key(s) for s in skip}
     out = []
     for symbol in symbols:
-        if symbol not in skip and rng.random() < probability:
+        if _skip_key(symbol) not in skip_degrees and rng.random() < probability:
             out.append(dominant + '/' + plain(symbol))
         out.append(symbol)
     return out

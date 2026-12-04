@@ -242,7 +242,7 @@ class Spectrum():
         
         source_pitch = self.data['pitch'][self.data['partial'] == source_partial].iloc[0]
         target_pitch = target.data['pitch'][target.data['partial'] == target_partial].iloc[0]
-        ratio = target_pitch['frequency'] / source_pitch['frequency']
+        ratio = target_pitch.freq / source_pitch.freq
         new_fundamental = self.fundamental.freq * ratio
         return Spectrum(new_fundamental, self.partials)
 
