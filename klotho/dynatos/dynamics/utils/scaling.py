@@ -6,6 +6,8 @@ and loudness according to psychoacoustic principles, accounting for
 human perception of sound at different frequencies and levels.
 """
 
+import math
+
 import numpy as np
 from klotho.utils.lazy import LazyModule
 from .amplitude import dbamp
@@ -23,13 +25,14 @@ def freq_amp_scale(freq: float, db_level: float, min_db: float = -60) -> float:
     Parameters
     ----------
     freq : float
-        The frequency in Hz.
+        The frequency in Hz. Must be finite and non-negative.
     db_level : float
-        The input level in dB.
+        The input level in dB. ``-inf`` is silence and scales to ``0.0``;
+        NaN and ``+inf`` are refused.
     min_db : float, optional
         The minimum dB level in the dynamic range (default is -60). Must be
-        strictly negative: it is the FLOOR of a range whose ceiling is unity
-        gain (0 dB).
+        finite and strictly negative: it is the FLOOR of a range whose ceiling
+        is unity gain (0 dB).
 
     Returns
     -------
@@ -39,15 +42,34 @@ def freq_amp_scale(freq: float, db_level: float, min_db: float = -60) -> float:
     Raises
     ------
     ValueError
-        If ``min_db`` is not strictly negative. Zero divided by zero when the
-        range width was computed; a positive floor was worse, because it
-        inverted the range and the phon estimate built from it and returned a
-        perfectly plausible number with no error anywhere.
+        If ``min_db`` is not a finite, strictly negative number. Zero divided
+        by zero when the range width was computed; a positive floor was worse,
+        because it inverted the range and the phon estimate built from it and
+        returned a perfectly plausible number with no error anywhere.
+        If ``freq`` is NaN, infinite or negative, or ``db_level`` is NaN or
+        ``+inf``. A NaN or negative frequency used to come back as the 0.01
+        floor of the scaling curve -- ``max(0.01, nan)`` is 0.01 -- a quiet,
+        plausible amplitude 40 dB under the right one.
     """
-    if min_db >= 0:
+    # `not (finite and < 0)` rather than `>= 0`: `nan >= 0` is False, so a
+    # NaN floor used to pass this guard (RETRO-112).
+    if not (math.isfinite(min_db) and min_db < 0):
         raise ValueError(
-            f"min_db must be strictly negative -- it is the floor of a range "
-            f"whose ceiling is 0 dB; got {min_db}"
+            f"min_db must be a finite, strictly negative number -- it is the "
+            f"floor of a range whose ceiling is 0 dB; got {min_db}"
+        )
+    # A frequency's sign is a phase direction, not a pitch, the same way
+    # ampdb refuses a negative amplitude; 0 Hz is finite and stays allowed.
+    if not (math.isfinite(freq) and freq >= 0):
+        raise ValueError(
+            f"freq must be a finite, non-negative frequency in Hz; got {freq}"
+        )
+    # -inf dB is silence in this package (dbamp(-inf) == 0.0) and must keep
+    # scaling to 0.0: an amplitude of 0 reaches here as ampdb(0) == -inf.
+    if math.isnan(db_level) or db_level == math.inf:
+        raise ValueError(
+            f"db_level must be a real number below +inf (-inf, silence, is "
+            f"allowed); got {db_level}"
         )
 
     range_db = abs(min_db)

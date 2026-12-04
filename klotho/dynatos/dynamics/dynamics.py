@@ -5,6 +5,7 @@ This module provides classes for working with musical dynamics, including
 individual dynamic markings and dynamic ranges.
 """
 
+import math
 from types import MappingProxyType
 
 import numpy as np
@@ -100,14 +101,22 @@ class DynamicRange:
     ----------
     min_dynamic : float, optional
         Minimum decibel value for the quietest dynamic (default is -60).
+        Must be finite.
     max_dynamic : float, optional
         Maximum decibel value for the loudest dynamic (default is -3).
+        Must be finite.
     curve : float, optional
         Curve shaping factor. 0 = linear, positive = logarithmic,
-        negative = exponential (default is 0).
+        negative = exponential (default is 0). Must be finite.
     dynamics : tuple of str, optional
         Tuple of dynamic markings to use (default is standard 8-level dynamics).
-        
+
+    Raises
+    ------
+    ValueError
+        If fewer than two markings are given, or if ``min_dynamic``,
+        ``max_dynamic`` or ``curve`` is NaN or infinite.
+
     Examples
     --------
     >>> dr = DynamicRange()
@@ -131,6 +140,15 @@ class DynamicRange:
                 f"dynamics must contain at least 2 markings to span a range; "
                 f"got {len(dynamics)}: {dynamics}"
             )
+        # Every marking's dB is interpolated from these three numbers, so one
+        # NaN made every .db in the range NaN, and so did an infinite end
+        # (-inf + 0 * inf is NaN). Only .amp refused it, several steps
+        # downstream; .db and .ranges passed the NaN on (RETRO-113).
+        for name, number in (('min_dynamic', min_dynamic),
+                             ('max_dynamic', max_dynamic),
+                             ('curve', curve)):
+            if not math.isfinite(float(number)):
+                raise ValueError(f"{name} must be a finite number; got {number!r}")
         self._min_db = min_dynamic
         self._max_db = max_dynamic
         self._curve = curve

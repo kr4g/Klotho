@@ -6,13 +6,28 @@ time-varying amplitude or parameter envelopes with support for various
 curve shapes and normalization options.
 """
 
+import math
+import numbers
+import sys
 from bisect import bisect_left
+from fractions import Fraction
 
 import numpy as np
 
 __all__ = [
     'Envelope',
 ]
+
+
+def _exact(x):
+    """The exact rational value of a finite real number."""
+    if isinstance(x, numbers.Rational):
+        return Fraction(x)
+    return Fraction(float(x))
+
+
+# An envelope's total duration has to be a float.
+_FLOAT_MAX = Fraction(sys.float_info.max)
 
 class Envelope:
     """
@@ -26,16 +41,17 @@ class Envelope:
     ----------
     values : list
         List of breakpoint values to interpolate between. At least two are
-        required, since an envelope interpolates between breakpoints.
+        required, since an envelope interpolates between breakpoints. Every
+        value must be finite.
     times : float or list, optional
-        Duration(s) for each segment, which must be non-negative. If a single
-        value, all segments use the same duration. If a list, must have one
-        fewer element than values. Default is 1.0.
+        Duration(s) for each segment, which must be finite and non-negative.
+        If a single value, all segments use the same duration. If a list, must
+        have one fewer element than values. Default is 1.0.
     curve : float or list, optional
-        Curve shape for each segment. 0 = linear, negative = exponential,
-        positive = logarithmic. If a single value, all segments use the same
-        curve; if a list, it must have one fewer element than values.
-        Default is 0.0.
+        Curve shape for each segment, which must be finite. 0 = linear,
+        negative = exponential, positive = logarithmic. If a single value, all
+        segments use the same curve; if a list, it must have one fewer element
+        than values. Default is 0.0.
     warp : str, optional
         Interpolation domain for all segments: ``'lin'`` (default)
         interpolates values linearly; ``'exp'`` interpolates in the
@@ -47,19 +63,24 @@ class Envelope:
     normalize_values : bool, optional
         Whether to normalize values to 0-1 range at construction. Default is False.
     normalize_times : bool, optional
-        Whether to normalize times to sum to 1 at construction. Default is False.
+        Whether to normalize times to sum to 1 at construction, so that
+        ``total_time`` is exactly ``time_scale``. Default is False.
     value_scale : float, optional
-        Scale factor applied to all values at construction. Default is 1.0.
+        Scale factor applied to all values at construction. Must be finite.
+        Default is 1.0.
     time_scale : float, optional
         Scale factor applied to all times when computing durations. Must be
-        non-negative. Default is 1.0.
+        finite and non-negative. Default is 1.0.
 
     Raises
     ------
     ValueError
         If fewer than two values are given; if a supplied ``times`` or
         ``curve`` list does not have exactly one entry per segment; if any
-        segment time or ``time_scale`` is negative; if ``warp`` is neither
+        segment time or ``time_scale`` is negative, NaN or infinite; if the
+        total duration (the sum of the times, times ``time_scale``) exceeds
+        the largest float; if any value (after normalization and scaling),
+        ``value_scale`` or curve is NaN or infinite; if ``warp`` is neither
         ``'lin'`` nor ``'exp'``; or if ``warp='exp'`` and any value is not
         strictly positive after normalization and scaling.
 
@@ -119,12 +140,28 @@ class Envelope:
         # door: a negative scale built an envelope that refused every query,
         # including at_time(0). Zero is still allowed for both, because
         # apply_envelope reaches time_scale=0 for a zero-duration span.
-        if any(t < 0 for t in times):
-            raise ValueError(f"segment times must be non-negative; got {times}")
-        if time_scale < 0:
+        #
+        # The tests are written `not (finite and >= 0)` rather than `< 0`
+        # because `nan < 0` is False: a NaN time used to walk through and the
+        # envelope then answered NaN to every query, including the
+        # out-of-range ones it documents as refusals (RETRO-111). Infinity is
+        # refused with it, because it reaches NaN one step later: a zero
+        # segment times an infinite scale is NaN, and apply_envelope rescales
+        # an infinite total by span / inf == 0.
+        if not all(math.isfinite(t) and t >= 0 for t in times):
             raise ValueError(
-                f"time_scale must be non-negative; got {time_scale}"
+                f"segment times must be finite and non-negative; got {times}"
             )
+        if not (math.isfinite(time_scale) and time_scale >= 0):
+            raise ValueError(
+                f"time_scale must be finite and non-negative; got {time_scale}"
+            )
+        # A NaN or infinite curve makes every interior answer NaN
+        # ((exp(inf * p) - 1) / (exp(inf) - 1) is inf / inf).
+        if not all(math.isfinite(c) for c in curve):
+            raise ValueError(f"curve values must be finite; got {curve}")
+        if not math.isfinite(value_scale):
+            raise ValueError(f"value_scale must be finite; got {value_scale}")
 
         values_as_given = list(values)
 
@@ -133,15 +170,32 @@ class Envelope:
             max_val = max(values)
             if max_val != min_val:
                 values = [(v - min_val) / (max_val - min_val) for v in values]
-        
+
         if value_scale != 1.0:
             values = [v * value_scale for v in values]
-        
+
+        # Checked AFTER the transforms, like the exp check below, and for the
+        # same reason; the message quotes what the caller typed. A NaN value
+        # answers NaN across both of its segments, and an infinite one answers
+        # NaN wherever it is interpolated away from (inf + (0 - inf) * p).
+        if not all(math.isfinite(v) for v in values):
+            detail = f"got {values_as_given}"
+            if values != values_as_given:
+                detail += (
+                    f", which becomes {values} after normalization/scaling"
+                )
+            raise ValueError(f"envelope values must be finite; {detail}")
+
+        # Normalized in exact arithmetic, each quotient rounded once. Dividing
+        # by a running float sum rounded twice, and a sum that overflowed to
+        # inf turned every time into 0.0 (ENV-15).
+        times_normalized = False
         if normalize_times and len(times) > 0:
-            time_sum = sum(times)
+            time_sum = sum(_exact(t) for t in times)
             if time_sum != 0:
-                times = [t / time_sum for t in times]
-        
+                times = [float(_exact(t) / time_sum) for t in times]
+                times_normalized = True
+
         if warp not in ('lin', 'exp'):
             raise ValueError(f"warp must be 'lin' or 'exp', got {warp!r}")
         if warp == 'exp' and any(v <= 0 for v in values):
@@ -161,11 +215,20 @@ class Envelope:
 
         self._values = values
         self._times = times
+        self._times_normalized = times_normalized
         self._curve = curve
         self._warp = warp
         self._time_scale = time_scale
+        # Exact breakpoint offsets (before time_scale) that replace the sum
+        # of ``times``; only ``pairs`` sets them (see there).
+        self._exact_offsets = None
         self._at_time_cache: dict = {}
-    
+        # Built now rather than on the first query, so that a total no float
+        # can hold is refused by the call that asked for it (see
+        # _segment_state). Every query needs this state, so building it here
+        # costs nothing extra.
+        self._segment_state()
+
     @classmethod
     def perc(cls, attackTime=0.01, releaseTime=1.0, curve=-4.0, warp='lin', time_scale=1.0):
         """
@@ -254,7 +317,11 @@ class Envelope:
         ----------
         pairs : list of tuples
             List of (time, value) pairs defining the envelope shape.
-            Times should be absolute positions, not durations.
+            Times should be absolute positions, not durations. The envelope
+            starts at 0, so its breakpoints are the given times less the
+            first one (times ``time_scale``), each rounded once: pairs
+            starting at 0 have their breakpoints exactly at the given times,
+            and ``at_time`` answers at each of them.
         curve : float, optional
             Curve shape for all segments. Default is 0.0 (linear).
         time_scale : float, optional
@@ -273,7 +340,19 @@ class Envelope:
         times_abs = [p[0] for p in sorted_pairs]
         values = [p[1] for p in sorted_pairs]
         durations = [times_abs[i+1] - times_abs[i] for i in range(len(times_abs)-1)]
-        return cls(values=values, times=durations, curve=curve, warp=warp, time_scale=time_scale)
+        env = cls(values=values, times=durations, curve=curve, warp=warp, time_scale=time_scale)
+        # The caller gave absolute times, so the breakpoints are those times
+        # (less the first), not the float differences summed back up: those
+        # need not land on them, and pairs ending at 3.857142857142857 used
+        # to end at 3.8571428571428568 and refuse a query at their own last
+        # time. `.times` keeps the float differences. The constructor has
+        # already refused a non-finite difference, and every pair time is in
+        # one, so each time here is finite.
+        origin = _exact(times_abs[0])
+        env._exact_offsets = [_exact(t) - origin for t in times_abs]
+        del env.__dict__['_segment_state_cache']
+        env._segment_state()
+        return env
     
     @property
     def values(self):
@@ -307,33 +386,89 @@ class Envelope:
         only written in ``__init__``), so this is computed once — at_time
         used to re-sum total_time twice and rebuild the scaled-times list
         on every call.
+
+        Each boundary is the EXACT sum of the segment times before it, times
+        ``time_scale``, rounded to a float once (ENV-15). A running float sum
+        rounded at every step instead, so ten 0.1 s segments ended at
+        0.9999999999999999 and the envelope refused ``at_time(1.0)``, its own
+        endpoint. With ``normalize_times`` the times sum to exactly 1 by the
+        documented contract, whatever each rounded quotient contributes, so
+        the end is pinned there and nothing before it may pass it. An
+        envelope built by ``pairs`` uses the exact offsets of the given
+        absolute times instead of summing ``times``.
+
+        ``scaled_times`` are the segment times times ``time_scale``, each
+        rounded on its own. They can disagree with the difference of two
+        boundaries by up to one unit in the last place of the segment's
+        onset; ``_at_time_uncached`` says why that is bounded and why it is
+        kept.
+
+        Raises
+        ------
+        ValueError
+            If the exact total exceeds the largest float. Each time can be
+            finite while their sum, or the sum times ``time_scale``, is not
+            (``times=[1e308, 1e308]``). The old float sum turned that into
+            ``inf`` and answered queries with nonsense; rounding the exact
+            sum raised OverflowError from every query instead. ``__init__``
+            calls this, so the refusal comes from the constructor.
         """
         state = self.__dict__.get('_segment_state_cache')
         if state is None:
+            if self._exact_offsets is not None:
+                exact = list(self._exact_offsets)
+            else:
+                running = Fraction(0)
+                exact = [running]
+                for t in self._times:
+                    running += _exact(t)
+                    exact.append(running)
+            if self._times_normalized:
+                exact = [min(b, 1) for b in exact]
+                exact[-1] = Fraction(1)
+            scale = _exact(self._time_scale)
+            exact = [b * scale for b in exact]
+            # Times and scale are non-negative, so the last boundary is the
+            # largest; if it fits, every boundary does.
+            if exact[-1] > _FLOAT_MAX:
+                raise ValueError(
+                    "the envelope's total duration (the sum of its segment "
+                    "times, times time_scale) must not exceed the largest "
+                    f"float, {sys.float_info.max!r}; got "
+                    f"times={self._times} and time_scale={self._time_scale}"
+                )
+            boundaries = [float(b) for b in exact]
             scaled = [t * self._time_scale for t in self._times]
-            boundaries = [0.0]
-            current = 0.0
-            for t in scaled:
-                current += t
-                boundaries.append(current)
-            state = (scaled, boundaries, boundaries[-1] if scaled else 0.0)
+            state = (scaled, boundaries, boundaries[-1])
             self.__dict__['_segment_state_cache'] = state
         return state
 
     @property
     def total_time(self):
-        """Total duration of the envelope."""
+        """Total duration of the envelope.
+
+        The exact sum of the segment times, times ``time_scale``, rounded
+        once: ten 0.1 s segments last exactly 1.0 s.
+
+        With ``normalize_times=True`` it is exactly ``time_scale`` instead,
+        because normalized times sum to 1 by contract. The rounded quotients
+        stored in ``times`` need not sum to exactly 1 (49 equal segments of
+        ``1 / 49`` sum to 0.9999999999999999), so an envelope rebuilt from
+        ``times`` without ``normalize_times`` can end a rounding step away
+        from this one. An envelope built by ``pairs`` ends at its last given
+        time less its first, times ``time_scale``, rounded once; its
+        ``times`` are float differences, and the same caveat applies.
+        """
         return self._segment_state()[2]
-    
+
     @property
     def breakpoint_times(self):
-        """Cumulative time points for each breakpoint value."""
-        result = [0.0]
-        current_time = 0.0
-        for t in self._times:
-            current_time += t * self._time_scale
-            result.append(current_time)
-        return result
+        """Cumulative time points for each breakpoint value.
+
+        The same boundaries ``at_time`` searches, so the last one is
+        ``total_time`` exactly.
+        """
+        return list(self._segment_state()[1])
 
     @property
     def normalized_times(self):
@@ -366,7 +501,7 @@ class Envelope:
         Raises
         ------
         ValueError
-            If time is outside the envelope duration.
+            If time is outside the envelope duration, or is NaN.
         """
         cached = self._at_time_cache.get(time)
         if cached is not None:
@@ -382,7 +517,12 @@ class Envelope:
     def _at_time_uncached(self, time):
         scaled_times, boundaries, total = self._segment_state()
 
-        if time < 0 or time > total:
+        # Written as a membership test, not `time < 0 or time > total`: both of
+        # those are False for NaN, so a NaN query used to fall through and come
+        # back as NaN instead of being refused.
+        if not (0 <= time <= total):
+            if time != time:
+                raise ValueError(f"time must be a real number; got {time!r} (NaN)")
             raise ValueError(f"Time {time} is outside envelope duration [0, {total}]")
         if time == 0:
             value = self._values[0]
@@ -400,8 +540,28 @@ class Envelope:
             # reachable through an over-long `times` list, which is refused.
             seg = bisect_left(boundaries, time) - 1
             current_time = boundaries[seg]
+            # bisect_left put `time` in (boundaries[seg], boundaries[seg + 1]],
+            # but the progress divides by the segment's own rounded time. The
+            # boundaries are exact sums rounded once, so the two can disagree
+            # by up to one unit in the last place of the segment's onset. For
+            # a segment shorter than that unit the ratio was unbounded:
+            # 22206.46 on a 0..4 envelope, inf with a curve, OverflowError
+            # with warp='exp', ZeroDivisionError where the scaled time
+            # underflowed to 0.0. A query at or past the segment's own length
+            # is at its end, so the progress stops at 1 and the answer stays
+            # between the two breakpoint values.
+            #
+            # Dividing by boundaries[seg + 1] - boundaries[seg] would be one
+            # rule instead of two, but it moves ordinary in-range answers by a
+            # rounding step, and the lowering golden oracle pins one of them
+            # (a pan of 0.8250000000000001 became 0.825). Capping changes only
+            # the answers that used to overshoot.
+            elapsed = time - current_time
             segment_duration = scaled_times[seg]
-            segment_progress = (time - current_time) / segment_duration
+            if elapsed >= segment_duration:
+                segment_progress = 1.0
+            else:
+                segment_progress = elapsed / segment_duration
             start_val = self._values[seg]
             end_val = self._values[seg + 1]
             curve_val = self._curve[seg]
@@ -444,6 +604,8 @@ class Envelope:
             If *times* is not iterable. A scalar used to reach the list
             comprehension and surface as ``'float' object is not iterable``,
             which names neither the method nor the alternative.
+        ValueError
+            If any time is outside the envelope duration, or is NaN.
         """
         if not hasattr(times, '__iter__'):
             raise TypeError(
