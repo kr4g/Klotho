@@ -40,7 +40,19 @@
   // nothing in the output to say so. Pages carrying saved 10.17/10.18
   // outputs already set V5, so V6 must key on its own name to install over
   // them. Same marker discipline: old instances keep the old prototype.
-  if (globalThis.__klothoSchedCoreV6) return;
+  // V7 (loop-mode control envelopes, docket NSP-1/AUD-74): while looping,
+  // every event id is rewritten to "c<k>:<id>" -- cycle 0 included -- but
+  // the /n_map lookup compared that rewritten id with the raw target ids,
+  // so no note was ever mapped to an envelope bus, and the envelope synths
+  // themselves were spawned in cycle 0 only. V7 matches the map targets
+  // under the same cycle prefix, re-spawns the envelope synths every cycle
+  // (alternating two buses between cycles), offsets deferred mappings by
+  // the cycle start, releases each looped note from its bus one cycle later
+  // at the level the envelope ended on (so a long release never hears the
+  // envelope restart two cycles later), and lets looped set events reach
+  // insert-FX nodes, which stay keyed on their raw uid. Pages carrying
+  // saved V6 outputs must get this build, so V7 keys on its own name.
+  if (globalThis.__klothoSchedCoreV7) return;
 
   // The supersonic-scsynth engine holds at most SCHEDULER_SLOT_COUNT (512)
   // timestamped bundles; when that queue is full an arriving bundle is
@@ -171,6 +183,10 @@
       this.isPlaying = false;
       this.stopToken = 0;
       this.nodeMap = new Map();
+      // Loop playback only: "<node>|<param>" -> the envelope mapping that
+      // param currently follows ({bus, cycle, mapAt, holdValue}). See
+      // _releaseLoopedTarget.
+      this._loopMaps = new Map();
       this._defNames = new Map();
 
       this._scoreGroupId = null;
@@ -694,25 +710,103 @@
       this._maybeScheduleAutoRelease(ev, nodeId, defName, ntp);
 
       if (typeof this._getControlMappingsForEvent === 'function') {
-        var mappings = this._getControlMappingsForEvent(ev.id, ev.start);
+        // ev.id carries the loop-cycle prefix ("c<k>:") while looping; the
+        // descriptor targets are raw ids, so pass the prefix along and let
+        // the lookup match "<prefix>:<target id>".
+        var mappings = this._getControlMappingsForEvent(
+          ev.id, ev.start, ev._cyclePrefix, ev._cycleIndex);
         if (mappings) {
           for (var mi = 0; mi < mappings.length; mi++) {
             var mp = mappings[mi];
             var mapArgs = [nodeId, mp.param, mp.bus];
+            // A deferred mapping lands at the envelope's start in THIS
+            // cycle: ntp - ev.start is the cycle's origin (play start plus
+            // the loop offset), so the offset survives every repetition.
             var mapNtp = mp.deferred
-              ? (this._playStartNTP + mp.startTime)
+              ? (ntp + (mp.startTime - ev.start))
               : ntp;
             var mapBundle = globalThis.SuperSonic.osc.encodeSingleBundle(mapNtp, '/n_map', mapArgs);
             this._sendScheduled(mapNtp, mapBundle);
+          }
+          if (ev._cyclePrefix != null) {
+            this._noteLoopedMappings(ev, nodeId, mappings);
           }
         }
       }
     }
 
+    // Loop playback only. Each cycle's envelope bus comes back two cycles
+    // later (scheduler_score.js _controlBusForCycle), where it is preset to
+    // the envelope's FIRST value and driven again -- and a note of cycle k
+    // with a long release (fd_gong 10 s, fd_bell 5 s, ...) may still be
+    // mapped to it, so its tail would swell back up. Non-loop playback
+    // holds a tail at the level its envelope ended on; loop playback must
+    // too. Record here which envelope each param of this note follows: per
+    // param only the LAST mapping counts (a later /n_map replaces an
+    // earlier one). _releaseLoopedTarget later reads this record.
+    _noteLoopedMappings(ev, nodeId, mappings) {
+      for (var i = 0; i < mappings.length; i++) {
+        var mp = mappings[i];
+        var mapAt = mp.deferred ? mp.startTime : ev.start;
+        var key = nodeId + "|" + mp.param;
+        var prev = this._loopMaps.get(key);
+        if (prev && prev.cycle === ev._cycleIndex && prev.mapAt > mapAt) continue;
+        this._loopMaps.set(key, { bus: mp.bus, cycle: ev._cycleIndex,
+                                  mapAt: mapAt, holdValue: mp.holdValue });
+      }
+    }
+
+    // A 'ctrlHold' plan item (loop playback only; scheduler_score.js
+    // _controlHoldItems): in cycle k, at the time envelope `cm` reaches
+    // target `targetId`, release cycle k-1's node for that target from
+    // cycle k-1's bus -- /n_set to the level that envelope ended on, which
+    // also unmaps it. By then cycle k-1's envelope has ended (the item time
+    // is clamped to its end), so the bus holds exactly that level; and the
+    // bus is not rewritten before cycle k+1 restarts the envelope on it, so
+    // the note never hears the restart. The /n_set is due inside this
+    // batch's window, like the note traffic beside it: it never sits on the
+    // shared queue-load tracker for the length of an envelope.
+    //
+    // Sent only if the record still says the param follows THIS envelope
+    // in cycle k-1: a later mapping, or a baked /n_set (a slur's next step,
+    // which unmaps the param in scsynth), means the note no longer reads
+    // that bus -- overriding it would replace the level the player hears.
+    // A note already freed makes scsynth answer "node not found", which is
+    // harmless.
+    _releaseLoopedTarget(item, ntp, cycleIndex) {
+      var prevCycle = cycleIndex - 1;
+      var nodeId = this.nodeMap.get("c" + prevCycle + ":" + item.targetId);
+      if (nodeId == null) nodeId = this.nodeMap.get(item.targetId);
+      if (nodeId == null) return;
+      var bus = this._controlBusForCycle(item.cm, prevCycle);
+      var params = item.cm.params || [];
+      for (var i = 0; i < params.length; i++) {
+        var key = nodeId + "|" + params[i];
+        var rec = this._loopMaps.get(key);
+        if (!rec || rec.cycle !== prevCycle || rec.bus !== bus) continue;
+        this._loopMaps.delete(key);
+        if (typeof rec.holdValue !== 'number') continue;
+        var bundle = globalThis.SuperSonic.osc.encodeSingleBundle(
+          ntp, '/n_set', [nodeId, params[i], rec.holdValue]);
+        this._sendScheduled(ntp, bundle);
+      }
+    }
+
     _bundleSet(ev, ntp) {
-      var intId = this.nodeMap.get(ev.id);
+      var nodeKey = ev.id;
+      var intId = this.nodeMap.get(nodeKey);
+      // Insert-FX nodes live for the whole play and setupTracks registers
+      // them under their RAW uid, but while looping every set event's id is
+      // rewritten to "c<k>:<uid>". Fall back to the raw id, or a looped
+      // piece's FX automation (baked staircase and envelope /n_map alike)
+      // never reaches the FX. Notes cannot match here by mistake: play()
+      // clears nodeMap, and while looping every note is keyed prefixed.
+      if (intId == null && ev._rawId != null) {
+        nodeKey = ev._rawId;
+        intId = this.nodeMap.get(nodeKey);
+      }
       if (intId == null) return;
-      var defName = this._defNames.get(ev.id);
+      var defName = this._defNames.get(nodeKey);
       var pf = this._resolveDefPfields(defName, ev.pfields || {});
       // Mirror _bundleNew's track-aware out routing so slurred set events
       // don't accidentally re-route a running synth from the track's
@@ -754,6 +848,20 @@
       var bundle = globalThis.SuperSonic.osc.encodeSingleBundle(ntp, '/n_set', args);
       this._sendScheduled(ntp, bundle);
       this._maybeScheduleAutoRelease(ev, intId, defName, ntp);
+      // Loop record (_noteLoopedMappings): this /n_set unmaps every param it
+      // sets, unless that param's mapping is still to come (deferred, later
+      // in this cycle). An insert FX lives across cycles, so its record may
+      // come from an earlier cycle: that mapping has already happened.
+      if (ev._cyclePrefix != null) {
+        for (var ai = 1; ai < args.length; ai += 2) {
+          var lkey = intId + "|" + args[ai];
+          var lrec = this._loopMaps.get(lkey);
+          if (lrec && (lrec.cycle !== ev._cycleIndex
+                       || lrec.mapAt <= ev.start + 1e-9)) {
+            this._loopMaps.delete(lkey);
+          }
+        }
+      }
 
       // Control mappings for set-event targets (insert-FX automation: the
       // FX synth is created in setupTracks, so its envelope wiring can't
@@ -764,7 +872,8 @@
       // of re-mapping every earlier bus per section. Sent after the /n_set
       // above, so at equal timestamps the mapping wins.
       if (typeof this._getControlMappingsForEvent === 'function') {
-        var mappings = this._getControlMappingsForEvent(ev.id, ev.start);
+        var mappings = this._getControlMappingsForEvent(
+          ev.id, ev.start, ev._cyclePrefix, ev._cycleIndex);
         if (mappings) {
           for (var mi = 0; mi < mappings.length; mi++) {
             var mp = mappings[mi];
@@ -772,6 +881,9 @@
             var mapBundle = globalThis.SuperSonic.osc.encodeSingleBundle(
               ntp, '/n_map', [intId, mp.param, mp.bus]);
             this._sendScheduled(ntp, mapBundle);
+            if (ev._cyclePrefix != null) {
+              this._noteLoopedMappings(ev, intId, [mp]);
+            }
           }
         }
       }
@@ -848,12 +960,18 @@
         var ntp = this._playStartNTP + relOffset + item.start;
 
         if (item.kind === "ctrl") {
-          // Control-envelope synths are cycle-0 only: their /n_map targets
-          // are keyed on unprefixed event ids, which later loop cycles
-          // rewrite (pre-existing loop semantics, preserved).
-          if (relOffset === 0 && typeof this._sendControlItem === 'function') {
-            this._sendControlItem(item.cm, ntp);
+          // Envelope synths fire in EVERY loop cycle (each frees itself at
+          // the end of its own span), and the notes of that cycle map onto
+          // the envelope's bus: the /n_map lookup matches the descriptor's
+          // target ids under the same "c<k>:" prefix the cycle's event ids
+          // carry (NSP-1/AUD-74 -- before V7 the prefixed ids matched no
+          // target, so looping silently disconnected every envelope).
+          if (typeof this._sendControlItem === 'function') {
+            this._sendControlItem(item.cm, ntp, cycleIndex);
           }
+        } else if (item.kind === "ctrlHold") {
+          // Loop playback only (the plan carries these only when looping).
+          if (cycleIndex > 0) this._releaseLoopedTarget(item, ntp, cycleIndex);
         } else {
           var ev = item.ev;
           var evSched = ev;
@@ -861,6 +979,9 @@
             evSched = {};
             for (var kCopy in ev) evSched[kCopy] = ev[kCopy];
             evSched.id = idPrefix + ":" + ev.id;
+            evSched._cyclePrefix = idPrefix;
+            evSched._cycleIndex = cycleIndex;
+            evSched._rawId = ev.id;
           }
 
           if (evSched.type === "new") {
@@ -1020,6 +1141,7 @@
 
       this.nodeMap.clear();
       this._defNames.clear();
+      this._loopMaps.clear();
       this.drawScheduler.clear();
       this._trackMap = null;
       globalThis.__klothoTrackWarned = {};
@@ -1130,6 +1252,17 @@
           finiteCycles: loopFinite > 0 ? loopFinite : 0,
           tailPause: tailPause
         };
+        // Release points for looped notes (_releaseLoopedTarget), merged
+        // into the send stream by time. A stable sort keeps them after the
+        // events and envelope synths that share their time.
+        if (typeof this._controlHoldItems === 'function') {
+          var holdItems = this._controlHoldItems(basePieceDur,
+                                                 basePieceDur + tailPause);
+          if (holdItems.length > 0) {
+            plan = plan.concat(holdItems);
+            plan.sort(function(a, b) { return a.start - b.start; });
+          }
+        }
       }
 
       this._scheduleBatch(plan, 0, basePieceDur, token, 0, loopState);
@@ -1169,6 +1302,7 @@
       if (token !== this.stopToken) return;
       this.nodeMap.clear();
       this._defNames.clear();
+      this._loopMaps.clear();
       this._trackMap = null;
       globalThis.__klothoTrackWarned = {};
       this._controlBusMap = [];
@@ -1180,4 +1314,5 @@
   globalThis.__klothoSchedCoreV4 = true;
   globalThis.__klothoSchedCoreV5 = true;
   globalThis.__klothoSchedCoreV6 = true;
+  globalThis.__klothoSchedCoreV7 = true;
 })();

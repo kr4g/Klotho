@@ -7,7 +7,12 @@
   // Keyed on the V2 marker (not setupTracks) so pages carrying a stale
   // pre-V2 copy from saved outputs get THIS build's preloadControlBuffer
   // (the pre-V2 one raced /b_alloc and left control envelopes silent).
-  if (globalThis.BrowserScheduler.prototype.__klothoScoreExtV2) return;
+  // V3 (loop-mode control envelopes, NSP-1/AUD-74): the core can be
+  // installed ALONE (boot_supersonic(), non-score widgets), so a saved
+  // 10.18 output's V2 extension can land on a fresh class first; this build
+  // must still install over it, so it keys on its own marker and never
+  // rides the core's bump.
+  if (globalThis.BrowserScheduler.prototype.__klothoScoreExtV3) return;
 
   var FIRST_PRIVATE_BUS = 48; // keep in sync with scheduler_core.js
   var BUS_CHANNELS = 2;
@@ -756,6 +761,29 @@
     this._ctrlPreload = null;
   };
 
+  // The level an envelope leaves on its bus when its __klEnvCtrl synth
+  // frees itself -- what a note mapped to it holds for the rest of its sound.
+  // Mirrors the SynthDef (assets/klotho_synthdefs.scd): a Line over frames
+  // startFrame .. startFrame + numFrames - 1 in dur seconds, sample-and-held
+  // every max((numFrames / dur) * 0.03, 1) frames, read by BufRd with linear
+  // interpolation. The last held position is therefore not always the
+  // block's last frame. (Accurate to within one ~30 ms hold step: the
+  // synth's last control block may stop just short of the Line's end.)
+  function _envelopeHoldValue(floats, startFrame, numFrames, dur) {
+    var last = startFrame + numFrames - 1;
+    var pos = last;
+    if (dur > 0 && numFrames > 1) {
+      var step = Math.max((numFrames / dur) * 0.03, 1.0);
+      pos = startFrame + Math.floor((numFrames - 1) / step) * step;
+    }
+    var i = Math.floor(pos);
+    if (i >= floats.length) return floats.length ? floats[floats.length - 1] : 0;
+    var frac = pos - i;
+    var a = floats[i];
+    var b = (i + 1 < floats.length) ? floats[i + 1] : a;
+    return a + frac * (b - a);
+  }
+
   proto.setupControlEnvelopes = async function(controlData, scoreGroupId) {
     if (!controlData || !controlData.descriptors || controlData.descriptors.length === 0) {
       this._controlBusMap = [];
@@ -790,6 +818,8 @@
       // its __klEnvCtrl synth starts writing.
       var firstValue = (startFrame < floats.length) ? floats[startFrame] : 0;
       sonic.send('/c_set', ctrlBus, firstValue);
+      var holdValue = _envelopeHoldValue(floats, startFrame, blockSize,
+                                         desc.dur);
       // AUD-75: the WHOLE pfield list, not just the first one.
       //
       // ``apply_envelope(env, ['amp', 'pan'], node, control=True)`` is a
@@ -800,6 +830,9 @@
       // warning: the second parameter simply did not move.
       this._controlBusMap.push({
         bus: ctrlBus,
+        // Loop playback alternates between two buses (see
+        // _controlBusForCycle); the second is allocated on first use.
+        buses: [ctrlBus, null],
         params: (desc.pfields && desc.pfields.length > 0)
           ? desc.pfields.slice()
           : ['amp'],
@@ -809,6 +842,8 @@
         bufnum: bufnum,
         startFrame: startFrame,
         numFrames: blockSize,
+        firstValue: firstValue,
+        holdValue: holdValue,
         controlGroupId: ctrlGid
       });
     }
@@ -818,7 +853,8 @@
   // items (due at each envelope's start) instead of being sent all at once
   // at play start — front-loading them would occupy engine scheduler-queue
   // slots for the whole piece. The batch planner calls _sendControlItem
-  // when a ctrl item's stretch of the timeline comes up.
+  // when a ctrl item's stretch of the timeline comes up. While looping it is
+  // called once per cycle, so each repetition gets its own envelope synth.
   proto._controlStreamItems = function() {
     if (!this._controlBusMap || this._controlBusMap.length === 0) return [];
     var items = [];
@@ -829,17 +865,84 @@
     return items;
   };
 
-  proto._sendControlItem = function(cm, ntp) {
+  // While looping, consecutive cycles must NOT share an envelope bus. A
+  // note keeps reading its bus while it RELEASES, and the last note of
+  // cycle k releases exactly when cycle k+1 restarts the envelope: on a
+  // shared bus the restart yanks that release tail to the envelope's FIRST
+  // value (a decrescendo's last note fades out, then bursts back at full
+  // level for its whole release). Cycle k therefore uses buses[k % 2].
+  // Two buses alone are not enough: shipped releases run to seconds
+  // (fd_gong 10 s, fd_bell 5 s, fd_glass 4 s; kl_* expose releaseTime), so
+  // cycle k's tails can still be sounding when cycle k+2 comes back to the
+  // same bus. The core therefore also UNMAPS every looped note of cycle k
+  // during cycle k+1 (_controlHoldItems below), setting the param to the
+  // level the envelope left (holdValue), exactly what a non-loop tail
+  // holds. The alternation covers the stretch of cycle k+1 before that
+  // release, where cycle k's notes still read their bus.
+  proto._controlBusForCycle = function(cm, cycleIndex) {
+    if (!cm.buses) return cm.bus;
+    var slot = (cycleIndex || 0) % 2;
+    if (cm.buses[slot] == null) cm.buses[slot] = this._allocControlBus();
+    return cm.buses[slot];
+  };
+
+  proto._sendControlItem = function(cm, ntp, cycleIndex) {
+    var bus = this._controlBusForCycle(cm, cycleIndex);
+    // A loop re-spawn finds its bus holding a stale level (the end of the
+    // envelope two cycles back, or whatever a recycled bus last held).
+    // Notes sit at the head of the play group, ahead of the envelope group,
+    // so in the block where a note and its envelope start together the note
+    // reads the bus before the new synth writes it -- one block of the wrong
+    // level, enough to start a glide from it. Preset the bus at the re-spawn
+    // time, as setup does for cycle 0.
+    if (cycleIndex > 0) {
+      var preset = globalThis.SuperSonic.osc.encodeSingleBundle(
+        ntp, '/c_set', [bus, cm.firstValue]);
+      this._sendScheduled(ntp, preset);
+    }
     var ctrlNodeId = this.sonic.nextNodeId();
     var args = ['__klEnvCtrl', ctrlNodeId, 0, cm.controlGroupId,
-      'bufnum', cm.bufnum, 'bus', cm.bus, 'dur', cm.dur,
+      'bufnum', cm.bufnum, 'bus', bus, 'dur', cm.dur,
       'startFrame', cm.startFrame, 'numFrames', cm.numFrames];
     var bundle = globalThis.SuperSonic.osc.encodeSingleBundle(ntp, '/s_new', args);
     this._sendScheduled(ntp, bundle);
     cm.nodeId = ctrlNodeId;
   };
 
-  proto._getControlMappingsForEvent = function(evId, evStart) {
+  // Loop playback only: one 'ctrlHold' plan item per envelope target. In
+  // cycle k the core uses it to release cycle k-1's node for that target
+  // from cycle k-1's bus (scheduler_core.js _releaseLoopedTarget). Due
+  // when the envelope reaches that target -- the same density as the
+  // /n_map traffic itself, so the releases ride the batch they belong to --
+  // but never before cycle k-1's envelope has ended (its end minus one
+  // cycle; only a payload whose envelope outlasts the piece needs the
+  // clamp), and never past the piece's end, so a cycle's plan stays inside
+  // the cycle. Every envelope span lies within the piece, so the item
+  // always lands before cycle k+1 rewrites the bus.
+  proto._controlHoldItems = function(pieceDur, cycleDur) {
+    if (!this._controlBusMap || this._controlBusMap.length === 0) return [];
+    var items = [];
+    for (var i = 0; i < this._controlBusMap.length; i++) {
+      var cm = this._controlBusMap[i];
+      if (!cm.targets) continue;
+      var notBefore = cm.start + cm.dur - cycleDur;
+      for (var j = 0; j < cm.targets.length; j++) {
+        var tgt = cm.targets[j];
+        if (!tgt) continue;
+        var at = Math.min(Math.max(tgt.startTime, notBefore, 0), pieceDur);
+        items.push({ kind: 'ctrlHold', start: at, cm: cm, targetId: tgt.id });
+      }
+    }
+    return items;
+  };
+
+  // cyclePrefix: while looping, the core rewrites each event id to
+  // "<cyclePrefix>:<id>" ("c0", "c1", ...); a descriptor's targets carry
+  // the raw ids, so they are compared under the same prefix. Without it
+  // (non-loop playback) the ids are compared as they are. cycleIndex picks
+  // that cycle's bus (_controlBusForCycle).
+  proto._getControlMappingsForEvent = function(evId, evStart, cyclePrefix,
+                                               cycleIndex) {
     if (!this._controlBusMap || this._controlBusMap.length === 0) return null;
     var mappings = null;
     for (var i = 0; i < this._controlBusMap.length; i++) {
@@ -847,7 +950,9 @@
       if (!cm.targets) continue;
       for (var j = 0; j < cm.targets.length; j++) {
         var tgt = cm.targets[j];
-        if (tgt && tgt.id === evId) {
+        if (!tgt) continue;
+        var tgtId = (cyclePrefix != null) ? (cyclePrefix + ":" + tgt.id) : tgt.id;
+        if (tgtId === evId) {
           if (!mappings) mappings = [];
           var deferred = (evStart != null) && (tgt.startTime > evStart + 1e-9);
           // One mapping per declared pfield (AUD-75). Both /n_map emitters
@@ -857,9 +962,14 @@
           for (var pi = 0; pi < params.length; pi++) {
             mappings.push({
               param: params[pi],
-              bus: cm.bus,
+              bus: (cyclePrefix != null)
+                ? this._controlBusForCycle(cm, cycleIndex)
+                : cm.bus,
               startTime: tgt.startTime,
-              deferred: deferred
+              deferred: deferred,
+              // The level a looped note is released at, one cycle later
+              // (scheduler_core.js _releaseLoopedTarget).
+              holdValue: cm.holdValue
             });
           }
           break;
@@ -870,4 +980,5 @@
   };
 
   proto.__klothoScoreExtV2 = true;
+  proto.__klothoScoreExtV3 = true;
 })();
