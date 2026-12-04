@@ -154,7 +154,7 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
 
         new_tree._param_layer._effective_cache = None
 
-    def _announce_leaf_surface_change(self):
+    def _announce_leaf_surface_change(self, placed=None, heads_before=None):
         """The THIRD id-state event: a leaf that STOPPED BEING A LEAF.
 
         ``subdivide``/``graft_subtree`` destroy no ids and move none -- the
@@ -183,12 +183,34 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
         that moment the new node has no ``metric_duration`` at all and a
         rebake dies inside ``_compute_timing_cache``. Here, ``super()`` has
         returned and the metric layer is complete.
+
+        ``placed`` is the set of leaves the edit PUT where they now are --
+        carried there, or new to the leaf surface -- and ``heads_before``
+        maps each tie continuation, as the surface stood BEFORE the edit, to
+        its head then. ``None`` (every caller but :meth:`move_subtree`) means
+        the edit cannot say. While the announcement runs both are published,
+        as ``_leaf_surface_placed`` and ``_leaf_surface_heads_before``, and
+        the slur heal reads them so that a note already sounding before the
+        edit, outside the arc, which the edit did not carry, can never be
+        taken in as growth (SLUR-A2). The identity mapping cannot carry
+        that: it names every survivor, so a leaf that was there all along
+        and a leaf that just arrived read the same. The pre-edit tie heads
+        are what let the heal tell a tie TAIL that was under the arc from
+        one that was not, once the edit has re-tied it to another note.
         """
+        previous = (getattr(self, '_leaf_surface_placed', None),
+                    getattr(self, '_leaf_surface_heads_before', None))
+        self._leaf_surface_placed = (
+            None if placed is None else frozenset(placed))
+        self._leaf_surface_heads_before = (
+            None if placed is None else dict(heads_before or {}))
         self._announcing_leaf_surface = True
         try:
             self._notify_nodes_relocated({n: n for n in self.nodes})
         finally:
             self._announcing_leaf_surface = False
+            (self._leaf_surface_placed,
+             self._leaf_surface_heads_before) = previous
 
     @contextmanager
     def _instrument_announcements_held(self):
@@ -610,9 +632,26 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
         now. That is the same THIRD event ``subdivide`` and
         ``graft_subtree`` announce, and it was the one member of the class
         left unwired -- so a slur's end marker landed on the note that
-        moved IN, which was never in the slur."""
+        moved IN, which was never in the slur.
+
+        It is also the one verb that REORDERS leaves that already existed,
+        so it is the one verb that can leave a note the composer did not
+        slur sitting between notes they did. The announcement therefore
+        names what the move placed: the leaves it carried, plus any leaf
+        new to the surface (an old parent left childless). Every other leaf
+        was there before and was not moved, so the heal must not read it as
+        growth (SLUR-A2). It also names the tie heads as they stood before
+        the move, because a move re-ties: a tail left behind belongs to
+        whatever note now precedes it."""
+        before = set(self.leaf_nodes)
+        heads_before = {continuation: group[0]
+                        for group in self.tie_groups
+                        for continuation in group[1:]}
         result = super().move_subtree(node, new_parent)
-        self._announce_leaf_surface_change()
+        placed = set(self.subtree_leaves(node))
+        placed.update(n for n in self.leaf_nodes if n not in before)
+        self._announce_leaf_surface_change(placed=placed,
+                                           heads_before=heads_before)
         return result
 
     # DEATH through a verb reached on the raw tree. ``_announce_leaf_surface_change``
@@ -3367,11 +3406,28 @@ class CompositionalUnit(TemporalUnit):
         with fewer than two adjacent sounding leaves dissolves with a
         ``RuntimeWarning``. A note inserted among music the arc does NOT
         already cover is an intruder and splits it: a slur is authored by
-        explicit selection, never by an edit landing nearby.
+        explicit selection, never by an edit landing nearby. So is a note
+        that a ``move_subtree`` leaves BETWEEN slurred notes without moving
+        it: carry two slurred notes past an unslurred one and the arc splits
+        either side of it rather than taking it in.
 
         There is no bound on how far an arc can grow this way. A three-note
         slur under a forty-leaf graft becomes a forty-two-note slur, without
         a warning -- a slur is a phrase marking, not a size contract.
+
+        **The intruder rule has one exception, a tie, and it is not yet
+        ruled on.** A slurred note marked ``tied`` whose tie has nothing to
+        hold -- after a rest, say -- sounds as its own attack and is an
+        ordinary member. An edit that leaves it directly after a note the
+        arc does not cover gives the tie something to hold: the member
+        becomes that note's continuation, and since a tie group is one
+        sound, the arc takes that note in. This holds whether the edit
+        carries the member there or inserts the note in front of it.
+        Measured: a rest, then 3 (tied), 4 and 5 slurred, with 3 and 4 under
+        node 2; ``move_subtree(2, 7)`` leaves ``1 5 6~3 4``, and the arc
+        covers 5, 6~3 and 4 -- note 6 was never slurred and never moved.
+        Whether the selection or the tie should win here is an open
+        question.
 
         **Growing a leaf in one step and in several steps may give different
         arcs**, and this is deliberate rather than a rounding error. Each
@@ -3776,6 +3832,16 @@ class CompositionalUnit(TemporalUnit):
         leaf_order = list(self._rt.leaf_nodes)
         leaf_index = {leaf: i for i, leaf in enumerate(leaf_order)}
         current_leaves = set(leaf_order)
+        # the leaves this edit placed, and the tie heads before it, when it
+        # can say (see ``CompositionalTree._announce_leaf_surface_change``);
+        # None otherwise
+        placed = getattr(self._rt, '_leaf_surface_placed', None)
+        tails_before = {}
+        if placed is not None:
+            heads_before = getattr(self._rt, '_leaf_surface_heads_before',
+                                   None) or {}
+            for continuation, head in heads_before.items():
+                tails_before.setdefault(head, []).append(continuation)
 
         # PASS 1 -- resolve members. Absence from the mapping is death;
         # a survivor that is no longer a leaf is absorbed into what it grew.
@@ -3825,8 +3891,38 @@ class CompositionalUnit(TemporalUnit):
             # TIME order, not splice order: the effective-PT build marks
             # ``leaf_nodes[0]`` and ``leaf_nodes[-1]``, so a spec stored out
             # of order puts the arc's markers on the wrong notes (SLUR-A3).
+            #
+            # ``eligible``: when the edit can say what it placed
+            # (``move_subtree`` can), a note may arrive as growth only if the
+            # edit placed its head or its head was already under THIS arc --
+            # a member, or the tie tail of one. (Judged at the head: a tie
+            # group is one note.) A move REORDERS notes that already existed,
+            # so it can leave a note the composer never slurred between two
+            # they did, under a parent whose other leaves are all members --
+            # which passes the provenance test below although nothing grew.
+            # Measured before this: slur (1, 3, 4, 5) with 3, 4 under node 2,
+            # then ``move_subtree(2, 7)``, stored (1, 5, 6, 3, 4) -- note 6
+            # inside the legato (SLUR-A2). The contiguity re-check further
+            # down did its job; it only ever saw a run the admission had
+            # already closed up.
+            #
+            # "Under this arc" is the half a set of placed leaves cannot say,
+            # and leaving it out cost the composer notes they DID slur: move
+            # a slurred note out of a parent it was the only child of, and
+            # that parent sounds where it was, with the note's tail -- under
+            # the arc all along -- now tied to it. Refusing that tail cut the
+            # legato off an unmoved slurred note, or deleted the slur
+            # (review of SLUR-A2, measured on 1, 3~5, 6, 7 with 3 moved into
+            # 6: (3, 7) instead of (1, 2, 3, 7)).
+            eligible = None
+            if placed is not None:
+                authored = self._slur_specs[slur_id]['leaf_nodes']
+                eligible = set(placed).union(authored)
+                for head in authored:
+                    eligible.update(tails_before.get(head, ()))
             kept = self._absorb_leaves_grown_inside(
-                [n for n in kept if n in leaf_index], leaf_index)
+                [n for n in kept if n in leaf_index], leaf_index,
+                eligible=eligible)
             # Tie groups are atomic for slur membership (07_TIES_CHARTER
             # sect 8): a continuation is part of the head's sound and can
             # never be a member. ``apply_slur`` snaps; this heal never did,
@@ -3839,6 +3935,13 @@ class CompositionalUnit(TemporalUnit):
             # continuation to be absorbed as an ordinary member by the very
             # next step. Measured while writing this: the arc came back as
             # (2, 7, 8, 4) with 7 a continuation of member 2.
+            #
+            # ``eligible`` above does not reach this step. A member that
+            # sounded as its own attack (tied after a rest) and that the edit
+            # leaves right after a note the arc does not cover is now that
+            # note's continuation, and the snap folds it onto that note,
+            # which joins the arc. ``apply_slur`` documents this as the open
+            # tie exception (review of SLUR-A2, finding NF1).
             kept = [n for n in self._snap_to_tie_heads(kept)
                     if n in leaf_index and mine(n)]
             kept.sort(key=leaf_index.__getitem__)
@@ -3882,7 +3985,7 @@ class CompositionalUnit(TemporalUnit):
                 RuntimeWarning, stacklevel=3
             )
 
-    def _absorb_leaves_grown_inside(self, members, leaf_index):
+    def _absorb_leaves_grown_inside(self, members, leaf_index, eligible=None):
         """Take in a leaf that appeared INSIDE music this overlay covers.
 
         Used by BOTH overlays. The arc language below is written for slurs
@@ -3919,6 +4022,22 @@ class CompositionalUnit(TemporalUnit):
         not already cover is still an intruder and still splits, which is
         the property ``_remap_slur_specs`` has always defended -- a slur is
         authored by explicit selection, never by an edit landing nearby.
+
+        Provenance is still only a proxy for newness, and ``eligible`` is
+        where the edit can supply the real thing: when it is given, a note
+        whose HEAD is outside it is never a newcomer, whatever its siblings
+        are. A ``move_subtree`` that carries a member away can leave a note
+        the composer never selected strictly inside the span, under a parent
+        whose every other leaf is a member -- provenance passes, and nothing
+        grew (SLUR-A2).
+
+        The test is made at the head because a tie group is one note (R15:
+        groups atomic). A move re-ties: the tail a carried note leaves
+        behind belongs to whatever now precedes it. Judged leaf by leaf, one
+        note gets two answers -- a re-tied tail whose new head the move
+        placed was refused, cutting a slurred, unmoved note off the arc; and
+        a carried tail tied onto a note the composer left OUT was admitted,
+        and the tie snap in ``_remap_slur_specs`` took that note in whole.
 
         **Rests are skipped in the sibling scan, and that is load-bearing.**
         A rest can NEVER be a member: ``apply_slur`` partitions them out and
@@ -4020,10 +4139,15 @@ class CompositionalUnit(TemporalUnit):
         # And the discriminator is genuinely NEWNESS, not shape: in the
         # append case the admitted leaf is new, in the failing case it is a
         # leaf the composer looked at and did not select, and the two are
-        # structurally identical. Newness is not derivable here -- the
-        # announcement passes an identity mapping over the post-edit nodes --
-        # so closing ABSORB-1 means giving the seam the pre-edit leaf
-        # surface, which is a contract change and belongs to its own chunk.
+        # structurally identical. Newness is not derivable from the mapping
+        # -- the announcement passes an identity mapping over the post-edit
+        # nodes -- so the one verb that can say what it placed says it
+        # through ``eligible``: ``move_subtree``, which reorders leaves that
+        # already existed and is therefore the verb that can leave a note
+        # the composer did not select BETWEEN members (SLUR-A2). Only the
+        # slur half passes it today. The growth verbs still pass nothing,
+        # so closing ABSORB-1 still means giving the seam the pre-edit leaf
+        # surface for them, which is its own chunk.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -4031,6 +4155,13 @@ class CompositionalUnit(TemporalUnit):
         sounding_under = {}
         for leaf, i in leaf_index.items():
             if leaf in covered:
+                continue
+            # a note whose head the edit neither placed nor found under
+            # this overlay was already sounding, outside it, before the
+            # edit: the composer saw it and did not select it, so it is
+            # never growth. Judged at the head -- a tie group is one note
+            if (eligible is not None
+                    and head_of.get(leaf, leaf) not in eligible):
                 continue
             parent = self._rt.parent(leaf)
             if parent is None:
@@ -4196,6 +4327,14 @@ class CompositionalUnit(TemporalUnit):
             # Ryan ruled that sequential and one-shot growth may diverge. He
             # did not rule that two overlays may heal the same edit
             # differently, and neither reading licenses an unauthorable spec.
+            #
+            # One edit still does: ``move_subtree``. The slur half passes the
+            # move's placement as ``eligible`` and this half does not, so a
+            # note a move leaves inside the span stays under the envelope
+            # while the slur refuses it (row scenario: slur (1, 5) + (3, 4),
+            # subset (1, 5, 6, 3, 4)). Passing it here would store a gap
+            # ``apply_envelope`` refuses to author, so the choice -- gap,
+            # split, or admit -- is open (review of SLUR-A2, finding NF3).
             moved = self._absorb_leaves_grown_inside(moved, leaf_index)
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
