@@ -723,17 +723,29 @@ class Tree(GraphCore):
         """
         child_id = self._add_node_raw()
         try:
-            self._add_edge_raw(parent, child_id)
-            normalized = dict(attr)
-            for layer in self._layers:
-                normalized = layer.normalize_attrs(self, child_id, normalized, 'add_child')
-            for layer in self._layers:
-                layer.validate_attrs(self, child_id, normalized, 'add_child')
-            self._write_node_data(child_id, normalized, replace=True)
+            self._attach_child_raw(parent, child_id, attr)
         except BaseException:
             self._remove_node_raw(child_id)
             raise
         return child_id
+
+    def _attach_child_raw(self, parent, child_id, attr):
+        """Attach the allocated, empty node ``child_id`` under ``parent``.
+
+        The body of :meth:`_add_child_raw` without the allocation, for a
+        subclass that chooses the id itself (``HarmonicTree`` picks one that
+        sorts after every sibling). ``attr`` goes through the layers exactly
+        as in :meth:`_add_child_raw`. On a refusal this raises and leaves
+        ``child_id`` allocated: the caller frees it, because only the caller
+        knows how to put the free list back.
+        """
+        self._add_edge_raw(parent, child_id)
+        normalized = dict(attr)
+        for layer in self._layers:
+            normalized = layer.normalize_attrs(self, child_id, normalized, 'add_child')
+        for layer in self._layers:
+            layer.validate_attrs(self, child_id, normalized, 'add_child')
+        self._write_node_data(child_id, normalized, replace=True)
 
     def add_child(self, parent, **attr):
         """Add a child node to a parent. Returns the new child node id.
@@ -986,6 +998,16 @@ class Tree(GraphCore):
         new_ids = sorted(self._add_node_raw() for _ in donor_nodes)
         return dict(zip(donor_nodes, new_ids))
 
+    def _allocate_donor_ids(self, parent, subtree):
+        """Allocate the host ids for an :meth:`add_subtree` donor.
+
+        Here: :meth:`_map_donor_ids` over every donor node, so the donor root
+        ranks among ``parent``'s children wherever its id falls -- the same
+        not-an-append as :meth:`add_child`. ``HarmonicTree`` overrides this
+        to give the donor root an id that sorts last.
+        """
+        return self._map_donor_ids(subtree.nodes)
+
     def add_subtree(self, parent, subtree):
         """Add a subtree as a child of a parent node. Returns the attached subtree root id."""
         if not isinstance(subtree, Tree):
@@ -993,7 +1015,7 @@ class Tree(GraphCore):
 
         self._reject_donor_this_verb_cannot_carry(subtree)
 
-        node_mapping = self._map_donor_ids(subtree.nodes)
+        node_mapping = self._allocate_donor_ids(parent, subtree)
         for node, new_id in node_mapping.items():
             self._write_node_data(new_id, dict(subtree.nodes[node]),
                                   replace=True)

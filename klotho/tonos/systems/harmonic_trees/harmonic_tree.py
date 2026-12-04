@@ -138,14 +138,135 @@ class HarmonicTree(Tree):
 
         process_subtree(root_node, parent_harmonic)
 
+    # ------------------------------------------------------------------
+    # The add verbs APPEND: the new child gets an id that sorts last
+    # ------------------------------------------------------------------
+    def add_child(self, parent, **attr):
+        """Append a child under ``parent``. Returns the new child's id.
+
+        Unlike :meth:`Tree.add_child <klotho.topos.graphs.trees.Tree.add_child>`,
+        this IS a guaranteed append: the new child is always ``parent``'s
+        last child, so ``harmonics`` and ``ratios`` list it after its
+        siblings::
+
+            ht = HarmonicTree(1, (3, 5, 7))
+            ht.prune(ht.leaf_nodes[1])        # harmonics (3, 7)
+            ht.add_child(ht.root, factor=11)
+            ht.harmonics                      # (3, 7, 11)
+
+        Child order is ascending node id, and rustworkx gives a freed id to
+        the next node allocated. Before this (docket AF1-8, contract F24) the
+        11 above was given the 5's freed id, so it landed between the 3 and
+        the 7 and ``harmonics`` read ``(3, 11, 7)``: the right chord in the
+        wrong order, with nothing raised. Now the new child is given an id
+        that sorts after every sibling (see :meth:`_allocate_last_child`).
+
+        No node that was already in the tree moves or changes id, so an id
+        you kept -- for a sibling, or from an earlier ``add_child`` -- still
+        names the same node after the call.
+        """
+        child, skipped = self._allocate_last_child(parent)
+        try:
+            self._attach_child_raw(parent, child, attr)
+        except BaseException:
+            self._free_last_child(child, skipped)
+            raise
+        self._post_mutation(scope_node=parent, op='add_child')
+        return child
+
+    def add_subtree(self, parent, subtree):
+        """Append a copy of ``subtree`` under ``parent``. Returns the id of its root.
+
+        A guaranteed append, for the reason given in :meth:`add_child`: the
+        copied root is given an id that sorts after every child of ``parent``
+        (see :meth:`_allocate_donor_ids`), and no node that was already in the
+        tree moves or changes id.
+        """
+        return super().add_subtree(parent, subtree)
+
+    def _allocate_donor_ids(self, parent, subtree):
+        """``add_subtree``'s allocation: the donor root's id sorts last.
+
+        So :meth:`~klotho.topos.graphs.trees.Tree.add_subtree` appends, for
+        the reason given in :meth:`add_child`, and no existing node moves.
+        The other donor nodes are paired by ``_map_donor_ids``, which keeps
+        their sibling order. None of them is a sibling of ``parent``'s
+        children, so their ids can come from anywhere.
+        """
+        # Read the donor's ids BEFORE allocating: the donor can be this tree.
+        others = [n for n in subtree.nodes if n != subtree.root]
+        root, _ = self._allocate_last_child(parent)
+        mapping = self._map_donor_ids(others)
+        mapping[subtree.root] = root
+        return mapping
+
+    def _allocate_last_child(self, parent):
+        """Allocate an empty node whose id sorts after every child of ``parent``.
+
+        rustworkx hands out freed ids first, last freed first, then fresh
+        ones, and a fresh id is larger than every live id. So this takes ids
+        until one is larger than every sibling, keeps that one, and puts the
+        others back in reverse order: the free list is then as it was, minus
+        the id taken. On a tree that never lost a node the first id is fresh
+        and nothing else is taken.
+
+        Only the freed slots below the largest live id can sort before a
+        sibling, so taking one more id than there are such slots always gets
+        one that sorts last. They are taken in one rustworkx batch, not a
+        Python loop. The work still grows with the number of such slots, and
+        an edit that prunes a first child and appends a new one leaves one
+        more behind each time: 3000 of those edits take about 1 s (a Python
+        loop took 10.9 s; reusing the freed id, which put the child in the
+        wrong place, took 0.13 s).
+
+        Returns ``(node, skipped)``: ``skipped`` counts the ids taken before
+        ``node``, which :meth:`_free_last_child` needs to undo this exactly.
+        """
+        last = max(self.successors(parent), default=-1)
+        taken = [self._rx.add_node({})]
+        if taken[0] < last:
+            # taken[0] filled a slot below the largest live id; `vacant` is
+            # the rest of them, so vacant + 1 more ids include one past it.
+            live = self._rx.node_indices()
+            vacant = max(live) + 1 - len(live)
+            taken.extend(self._rx.add_nodes_from([None] * (vacant + 1)))
+        k = next(i for i, n in enumerate(taken) if n > last)
+        node = taken[k]
+        self._rx[node] = {}
+        self._rx.remove_nodes_from((taken[:k] + taken[k + 1:])[::-1])
+        self._invalidate_caches()
+        return node, k
+
+    def _free_last_child(self, node, skipped):
+        """Free a node from :meth:`_allocate_last_child` that was refused.
+
+        The ``skipped`` ids are back on the free list in front of ``node``'s
+        place, and freeing ``node`` alone would put it in front of them. So
+        take them off again, free ``node``, and put them back in reverse.
+        The free list is then as it was before the call, as a refused
+        ``Tree.add_child`` leaves it.
+        """
+        held = list(self._rx.add_nodes_from([None] * skipped))
+        self._rx.remove_node(node)
+        self._rx.remove_nodes_from(held[::-1])
+        self._invalidate_caches()
+
     @property
     def harmonics(self):
-        """tuple : Raw harmonic values at each leaf node (product along path from root)."""
+        """tuple : Raw harmonic values at each leaf node (product along path from root).
+
+        In tree order -- the order :attr:`leaf_nodes` and :attr:`group` show.
+        :meth:`add_child` and :meth:`add_subtree` append, so new content comes
+        after its siblings, whatever was removed from the tree before.
+        """
         return tuple(self[n]['harmonic'] for n in self.leaf_nodes)
 
     @property
     def ratios(self):
-        """tuple : Equave-reduced ratios at each leaf node (or raw harmonics if no equave)."""
+        """tuple : Equave-reduced ratios at each leaf node (or raw harmonics if no equave).
+
+        In the same tree order as :attr:`harmonics`.
+        """
         return tuple(self[n]['ratio'] for n in self.leaf_nodes)
     
     @property
