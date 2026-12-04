@@ -21,11 +21,15 @@ on each class):
 2. ``convolve(x, h, beat=, bpm=)`` -> ``convolve(x, h, reference=(beat, bpm))``.
    Two of the four old spellings died inside ``reference`` with an error that
    named neither ``convolve`` nor ``reference``.
-3. ``TemporalUnit(span=...)`` refuses anything that is not ``int`` or
+3. ``TemporalUnit(span=...)`` refused anything that was not ``int`` or
    ``Fraction``, and the message argued only about floats -- while the type
    a composer most often arrives with is a numpy integer, straight out of
-   ``np.random.randint``. That message must NOT be pasted onto the
-   zero/negative branch, where every clause of it is false.
+   ``np.random.randint``. **Superseded 2026-12-03 by ruling ON-5
+   (PROVISIONAL, awaiting Ryan):** one span predicate is now shared by
+   RhythmTree and TemporalUnit, and it ACCEPTS a positive numpy integer, so
+   there is no numpy refusal left to name. What stays pinned here: the
+   float refusal, and the zero/negative branch never receiving advice that
+   cannot help it.
 4. ``autoref``'s tail-list guard told callers that a ``Fraction`` -- this
    library's own exact-arithmetic type for proportions -- "is not a number",
    and then advised a conversion that silently truncates it.
@@ -324,23 +328,30 @@ class TestConvolveReferenceIsNarrowerNow:
 # 3 · TemporalUnit's span refusal
 # ----------------------------------------------------------------------------
 
-class TestSpanRefusalNamesTheNumpyCase:
-    """The refusal spends two paragraphs on floats and never mentioned the
-    type a composer actually arrives with.
+class TestSpanNumpyIntegerIsAcceptedFloatIsRefused:
+    """Formerly ``TestSpanRefusalNamesTheNumpyCase``.
 
-    ``np.random.randint(1, 5)`` returns ``np.int64`` directly, and
-    ``isinstance(np.int64(2), (int, Fraction))`` is ``False`` -- so
-    ``UT(span=np.random.randint(1, 5))`` is refused by a message arguing
-    about floats.
+    The old class pinned a refusal of ``UT(span=np.int64(2))`` whose message
+    named numpy and told the caller to wrap the value in ``int()``. Ruling
+    ON-5 (PROVISIONAL, awaiting Ryan) replaced the refusal: a span is a
+    count of measures, ``np.random.randint(1, 5)`` returns one, and
+    RhythmTree -- the object a TemporalUnit builds -- always took it. Its two
+    refusal tests are REPLACED, not edited, by the acceptance tests below,
+    whose expectations are derived by hand. The float half of the class is
+    unchanged.
     """
 
-    def test_the_refusal_names_numpy(self):
-        with pytest.raises(ValueError, match='numpy'):
-            TemporalUnit(span=np.int64(2), tempus='4/4')
+    def test_a_numpy_integer_span_is_accepted_and_lasts_two_bars(self):
+        """ON-5's replacement test. Hand-derived: two bars of 4/4 with the
+        default beat 1/4 at 60 bpm are 8 quarter notes of one second each.
+        """
+        ut = TemporalUnit(span=np.int64(2), tempus='4/4', prolatio='d', bpm=60)
+        assert ut.duration == 8.0
 
-    def test_the_refusal_names_the_conversion_that_fixes_it(self):
-        with pytest.raises(ValueError, match=r'int\('):
-            TemporalUnit(span=np.int64(2), tempus='4/4')
+    def test_a_numpy_integer_span_is_stored_as_a_python_int(self):
+        """ON-5 clause 2: accepted, and stored as a Python ``int``."""
+        ut = TemporalUnit(span=np.int64(2), tempus='4/4', prolatio='d', bpm=60)
+        assert type(ut.span) is int
 
     def test_the_refusal_still_explains_the_float_case(self):
         """Regression pin: the float explanation was correct and stays."""
@@ -357,10 +368,9 @@ class TestSpanRefusalNamesTheNumpyCase:
         assert 'Fraction' in message
         assert "tempus='2/4'" in message
 
-    def test_rhythmtree_accepts_the_numpy_span_the_message_now_cites(self):
-        """The asymmetry the new sentence tells the caller about: numpy ints
-        are ``numbers.Integral`` and carry ``.numerator``, so RhythmTree --
-        the very object UT builds -- takes the value UT refuses.
+    def test_rhythmtree_accepts_the_same_numpy_span(self):
+        """Both doors now accept a positive numpy integer (ON-5); this was
+        the RhythmTree half of the old asymmetry, and it is unchanged.
 
         Derived by hand: ``span=2`` over 4/4 covers two whole measures, and
         ``(1, 1)`` halves them, so each leaf is one whole measure -- metric
@@ -383,9 +393,11 @@ class TestTheNonPositiveSpanBranchIsNotTheNumpyBranch:
 
     Both clauses are false there. ``int(np.int64(0))`` is ``0``, which this
     same guard refuses again -- so the prescribed wrap cannot work. And
-    "RhythmTree accepts it" is true in the worst possible sense: RhythmTree
-    does not validate ``span`` at all, so the message walks a composer
-    straight into SPAN-1's silent-corruption door.
+    "RhythmTree accepts it" was true in the worst possible sense: RhythmTree
+    did not validate ``span`` at all (SPAN-1). Since ruling ON-5
+    (PROVISIONAL, awaiting Ryan) both doors share one predicate and both
+    refuse a non-positive span, so the message's sentence citing SPAN-1 --
+    and the test that pinned it -- are retired together.
     """
 
     NON_POSITIVE = [0, -3, Fraction(-1, 2), np.int64(0), np.int64(-3)]
@@ -407,12 +419,6 @@ class TestTheNonPositiveSpanBranchIsNotTheNumpyBranch:
             TemporalUnit(span=bad, tempus='4/4')
         assert 'RhythmTree accepts' not in str(excinfo.value)
 
-    @pytest.mark.parametrize('bad', NON_POSITIVE)
-    def test_it_names_the_silent_corruption_it_is_standing_in_front_of(self, bad):
-        with pytest.raises(ValueError) as excinfo:
-            TemporalUnit(span=bad, tempus='4/4')
-        assert 'SPAN-1' in str(excinfo.value)
-
     def test_the_wrap_the_old_message_prescribed_really_does_not_work(self):
         """``int(np.int64(0))`` is ``0``: the advice returns the caller to the
         same refusal. Language fact, derived not measured."""
@@ -420,18 +426,15 @@ class TestTheNonPositiveSpanBranchIsNotTheNumpyBranch:
         with pytest.raises(ValueError):
             TemporalUnit(span=int(np.int64(0)), tempus='4/4')
 
-    def test_rhythmtree_really_does_build_the_zero_and_backwards_trees(self):
-        """SPAN-1, pinned here because the message now cites it.
-
-        Hand-derived: ``RhythmTree`` scales its metric total by ``span``, so
-        4/4 subdivided ``(1, 1)`` gives leaves of ``span/2`` each --
-        ``(1/2, 1/2)`` at span 1, and therefore ``(0, 0)`` at span 0 and
-        ``(-3/2, -3/2)`` at span -3. Neither raises.
-        """
-        zero = RhythmTree(span=0, meas='4/4', subdivisions=(1, 1))
-        assert zero.durations == (Fraction(0), Fraction(0))
-        back = RhythmTree(span=-3, meas='4/4', subdivisions=(1, 1))
-        assert back.durations == (Fraction(-3, 2), Fraction(-3, 2))
+    @pytest.mark.parametrize('bad', [0, -3])
+    def test_rhythmtree_now_refuses_the_zero_and_backwards_trees(self, bad):
+        """SPAN-1, closed by ON-5. This REPLACES a test that pinned the
+        defect: ``RhythmTree(span=0)`` building durations ``(0, 0)`` and
+        ``span=-3`` building ``(-3/2, -3/2)``, every sound turned into a
+        rest. ON-5 clause 5: a non-positive span is refused at this door
+        too."""
+        with pytest.raises(ValueError, match='span'):
+            RhythmTree(span=bad, meas='4/4', subdivisions=(1, 1))
 
 
 # ----------------------------------------------------------------------------

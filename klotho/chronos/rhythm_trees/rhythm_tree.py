@@ -126,6 +126,100 @@ def _check_proportion_scalar(v, path='proportion', what='proportion'):
     return value, tied
 
 
+def _check_span(span):
+    """The ONE span rule, shared by RhythmTree and TemporalUnit. (ON-5)
+
+    A span is a count of measures, or an exact fraction of one. Both doors
+    onto it -- :class:`RhythmTree` (and so ``from_ratios``, ``from_tree``
+    and ``CompositionalTree``) and
+    :class:`~klotho.chronos.temporal_units.TemporalUnit` (and so
+    ``CompositionalUnit``) -- call this predicate, so they cannot drift
+    apart again. They used to: RhythmTree validated nothing, so
+    ``span=-1`` turned every sound into a rest and ``span=0.5`` made every
+    duration a float (SPAN-1, SPAN-2), while TemporalUnit refused ``2.0``
+    and numpy integers but took ``True`` as ``1`` (SPAN-3, AUD-96).
+
+    The rule, in the order it is applied:
+
+    1. ``bool`` is refused -- a type confusion, not a count (the RT-2
+       idiom above). Checked first, so ``False`` is told it is a bool,
+       not that it is zero.
+    2. A non-positive number is refused BEFORE its type is examined, so
+       ``np.int64(0)`` is never told to convert itself: ``int()`` of it
+       is still 0.
+    3. Any ``numbers.Integral`` -- numpy integers included -- is accepted
+       and stored as a Python ``int``.
+    4. A ``Fraction`` is accepted and stored exact.
+    5. Every float is refused, whole-valued or not: in a rhythm tree a
+       whole float such as ``2.0`` is a tie marker, not a count (R15),
+       and a float span turns every duration inexact.
+    6. Everything else (``Decimal``, ``str``, ``Meas``, ...) is refused.
+
+    Only the DECISION is shared. Each door words its own refusal in its
+    own parameter names (``meas`` against ``tempus``), the RT-30
+    precedent.
+
+    Returns
+    -------
+    (value, problem)
+        ``(value_to_store, None)`` when *span* is accepted, otherwise
+        ``(None, problem)`` with *problem* one of ``'bool'``,
+        ``'non_positive'``, ``'float'`` or ``'type'``.
+    """
+    if isinstance(span, bool):
+        return None, 'bool'
+    if isinstance(span, numbers.Number):
+        # A Number that does not order against 0 (complex, Meas, a NaN
+        # Decimal) raises here and falls through to the type branches.
+        try:
+            if span <= 0:
+                return None, 'non_positive'
+        except (TypeError, ArithmeticError):
+            pass
+    if isinstance(span, numbers.Integral):
+        return int(span), None
+    if isinstance(span, Fraction):
+        return span, None
+    if isinstance(span, float) or (isinstance(span, numbers.Real)
+                                   and not isinstance(span, numbers.Rational)):
+        return None, 'float'
+    return None, 'type'
+
+
+def _refuse_span(span, problem):
+    """RhythmTree's wording of a :func:`_check_span` refusal."""
+    if problem == 'bool':
+        return ValueError(
+            f"span must be a positive int or Fraction of measures; got "
+            f"bool: {span!r}. A boolean is a type confusion, not a number "
+            f"of measures. Write span=1 for one measure."
+        )
+    if problem == 'non_positive':
+        return ValueError(
+            f"span must be POSITIVE; got {span!r}. A RhythmTree lasts "
+            f"span x meas, so a span of 0 makes every duration 0 and a "
+            f"negative span turns every sound into a rest and runs the "
+            f"tree backwards -- neither is a passage a player could read, "
+            f"and no conversion rescues either. Write a positive whole "
+            f"number of measures, or Fraction(1, 2) for half of one."
+        )
+    if problem == 'float':
+        return ValueError(
+            f"span must be a positive int or Fraction of measures; got "
+            f"{span!r}. Every float span is refused, whole or not: it "
+            f"would make every duration in the tree an inexact float, and "
+            f"in a rhythm tree a whole float such as 2.0 marks a tie, not "
+            f"a count. Write span=2 for two measures, Fraction(1, 2) for "
+            f"half of one, or say it in the meter: meas='2/4' rather than "
+            f"span=0.5, meas='4/4'."
+        )
+    return ValueError(
+        f"span must be a positive int or Fraction of measures; got "
+        f"{type(span).__name__}: {span!r}. Write span=2 for two measures, "
+        f"or Fraction(1, 2) for half of one."
+    )
+
+
 class RhythmLayer(TreeLayer):
     """Layer that owns rhythmic proportion data and derives metric timing.
 
@@ -254,14 +348,20 @@ class RhythmTree(Tree):
     _node_value_attr = 'proportion'
 
     def __init__(self,
-                 span:int                      = 1,
+                 span:Union[int,Fraction]      = 1,
                  meas:Union[Meas,Fraction,str] = '1/1',
                  subdivisions:Tuple            = (1,1)):
         """
         Parameters
         ----------
-        span : int, optional
-            The number of measures the tree spans. Default is 1.
+        span : int or Fraction, optional
+            The number of measures the tree spans. Must be positive. Any
+            integer is accepted (numpy integers included, stored as
+            ``int``), and so is a ``Fraction`` -- ``span=Fraction(1, 2)``
+            on ``4/4`` lasts half a bar. ``bool`` and every float, ``2.0``
+            included, are refused: the same rule
+            :class:`~klotho.chronos.temporal_units.TemporalUnit` applies
+            (:func:`_check_span`). Default is 1.
         meas : Meas, Fraction, or str, optional
             The time signature. Default is ``'1/1'``.
         subdivisions : tuple, optional
@@ -273,9 +373,14 @@ class RhythmTree(Tree):
         Raises
         ------
         ValueError
-            If *subdivisions* is empty at the TOP level (RT-30), or fails
-            :meth:`_validate_s_grammar`.
+            If *span* is not a positive integer or ``Fraction`` (SPAN-1,
+            SPAN-2), if *subdivisions* is empty at the TOP level (RT-30),
+            or if it fails :meth:`_validate_s_grammar`.
         """
+        checked, problem = _check_span(span)
+        if problem is not None:
+            raise _refuse_span(span, problem)
+        span = checked
         casted = self._cast_subdivs(subdivisions)
         self._validate_s_grammar(casted)
         # RT-30. TOP-LEVEL only -- a nested empty group is a different shape
@@ -302,7 +407,7 @@ class RhythmTree(Tree):
         self.attach_layer(RhythmLayer())
 
     @classmethod
-    def from_tree(cls, tree:Tree, span:int = 1):
+    def from_tree(cls, tree:Tree, span:Union[int,Fraction] = 1):
         """
         Construct a ``RhythmTree`` from an existing :class:`Tree`.
 
@@ -310,8 +415,9 @@ class RhythmTree(Tree):
         ----------
         tree : Tree
             A tree whose root node has a ``'metric_duration'`` attribute.
-        span : int, optional
-            The number of measures. Default is 1.
+        span : int or Fraction, optional
+            The number of measures; the constructor's rule applies.
+            Default is 1.
 
         Returns
         -------
@@ -320,7 +426,7 @@ class RhythmTree(Tree):
         return cls(span = span, meas = Meas(tree[tree.root]['metric_duration']), subdivisions = tree.group.S)
     
     @classmethod
-    def from_ratios(cls, ratios:Tuple[Fraction, float, str], span:int = 1):
+    def from_ratios(cls, ratios:Tuple[Fraction, float, str], span:Union[int,Fraction] = 1):
         """
         Construct a ``RhythmTree`` from a flat sequence of fractional ratios.
 
@@ -331,8 +437,9 @@ class RhythmTree(Tree):
         ----------
         ratios : tuple of Fraction, float, or str
             The proportional ratios for each leaf.
-        span : int, optional
-            The number of measures. Default is 1.
+        span : int or Fraction, optional
+            The number of measures; the constructor's rule applies.
+            Default is 1.
 
         Returns
         -------
@@ -350,7 +457,9 @@ class RhythmTree(Tree):
 
         Returns
         -------
-        int
+        int or Fraction
+            A positive ``int``, or the exact ``Fraction`` it was built
+            with; never a float, a bool or a numpy scalar.
         """
         return self._meta['span']
 
