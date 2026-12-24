@@ -1058,7 +1058,16 @@ class Tree(GraphCore):
         return subtree_root
 
     def prune(self, node):
-        """Remove a node and promote its children to its parent."""
+        """Remove a node and promote its children to its parent.
+
+        They take its place among its siblings. Child order is ascending node
+        id, and children added after the tree was built have higher ids than
+        what follows them; they used to land there, so dissolving a group could
+        send its notes to the end of the bar. Where the ids do not already say
+        the right order, content moves between them as in :meth:`insert_child`:
+        an id kept from before can then name another node, while instruments,
+        slurs and envelopes follow what they were put on.
+        """
         # LAYER-9: this used to check only the root, so pruning a node that is
         # not in the tree deleted nothing, mutated nothing and reported
         # success -- while `remove_subtree` raised for the identical argument
@@ -1072,12 +1081,39 @@ class Tree(GraphCore):
 
         parent = self.parent(node)
         children = list(self.successors(node))
+        siblings = list(self.successors(parent))
+        at = siblings.index(node)
+        order = siblings[:at] + children + siblings[at + 1:]
 
         for child in children:
             self._add_edge_raw(parent, child)
 
         self._remove_node_raw(node)
+        self._order_children(order)
         self._post_mutation(scope_node=parent, op='prune')
+
+    def _order_children(self, order):
+        """Make the siblings in *order* read in that order.
+
+        Child order is ascending node id, so what moves is the content: the
+        first id gets the first node's data and children, and so on, as in
+        :meth:`insert_child`. Nothing happens when the order already holds.
+        """
+        slots = sorted(order)
+        if slots == order:
+            return
+        contents = [(dict(self.nodes[n]), list(self.successors(n)))
+                    for n in order]
+        for n in slots:
+            for c in list(self.successors(n)):
+                self._remove_edge_raw(n, c)
+        for slot, (payload, kids) in zip(slots, contents):
+            self._write_node_data(slot, payload, replace=True)
+            for c in kids:
+                self._add_edge_raw(slot, c)
+        relocation = {n: n for n in self.nodes}
+        relocation.update(zip(order, slots))
+        self._notify_nodes_relocated(relocation)
 
     def remove_subtree(self, node):
         """Remove a node and its entire subtree."""
