@@ -619,3 +619,33 @@ def test_a_warning_from_an_edit_points_at_the_edit():
         with pytest.warns(RuntimeWarning, match='Control envelope removed') as said:
             edit(uc, group)
         assert said[0].filename == __file__
+
+
+@pytest.mark.parametrize('leave', [
+    lambda uc, g: uc.prune(g), lambda uc, g: uc._rt.move_subtree(uc._rt.leaf_nodes[0], uc._rt.root)],
+    ids=['the group is dissolved', 'the note is moved out'])
+@both_modes
+def test_a_note_that_leaves_the_group_written_over_is_back_under_the_curve(control, leave):
+    uc, _ = _drawn(control, ((2, (1, 1)), 1, 1), pfields={'amp': 0.1})
+    group = uc._rt.successors(uc._rt.root)[0]
+    uc.set_pfields(group, amp=0.3)
+    leave(uc, group)
+    starts = [e.start / 4 for e in uc]
+    left = 0.3 if len(uc._rt.successors(uc._rt.root)) == 4 and uc._rt.depth > 1 else None
+    want = [0.3 if left and n in uc._rt.subtree_leaves(group) else s
+            for n, s in zip(uc._rt.leaf_nodes, starts)]
+    assert _amps(uc) == pytest.approx(want, abs=1e-6)
+
+
+def test_notes_that_were_cleared_stay_clear_when_their_group_goes():
+    uc, _ = _drawn(False, ((2, (1, 1)), 1, 1), pfields={'amp': 0.1})
+    group = uc._rt.successors(uc._rt.root)[0]
+    uc.clear_parameters(group)
+    uc.prune(group)
+    assert _amps(uc)[:2] == [0.1, 0.1]
+
+
+def test_a_scaled_copy_knows_the_handles_of_envelopes_drawn_over():
+    uc, first = _drawn(False)
+    uc.apply_envelope(LINE, 'amp', node=uc._rt.root)
+    (uc * F(2)).remove_envelope(first)

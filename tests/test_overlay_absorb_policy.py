@@ -322,3 +322,16 @@ class TestTheSuppressionFlagIsGone:
         assert raw_shape == owned_shape, (
             'the raw tree and the owning verb must answer the same musical '
             'question the same way')
+
+
+@pytest.mark.parametrize('control', [False, True])
+def test_a_note_left_out_is_not_taken_in_when_its_neighbour_goes(control):
+    """*b* has only covered notes around it once *c* is gone, but it was there
+    before the edit and was not selected, so it did not grow (ruling R87)."""
+    uc = UC(tempus='4/4', prolatio=((1, ((1, (1, 1)), 1)), 1, (1, (1, 1))), pfields={'amp': 0.1})
+    a, b, c, d, e, f = uc._rt.leaf_nodes
+    uc.apply_envelope(Envelope([0.5, 0.9]), 'amp', node=[d, e], control=control)
+    uc._rt.move_subtree(d, a)                            # d b c e f: b and c lie inside, left out
+    assert uc._rt.get_pfield(b, 'amp') == 0.1
+    uc._rt.remove_subtree(c)
+    assert uc._rt.get_pfield(b, 'amp') == 0.1

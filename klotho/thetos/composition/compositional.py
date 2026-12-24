@@ -1945,6 +1945,9 @@ class CompositionalUnit(TemporalUnit):
         """Hear what happens on the tree, whichever door it came through."""
         self._rt.set_id_state_observer(self._relocate_id_keyed_state)
         self._rt._authorship_observer = self._note_authorship
+        # What the surface was before the edit now being healed: only against
+        # it can a note that grew be told from one that was left out.
+        self._surface_before = self._read_surface()
 
     def __setstate__(self, state):
         """Restore a pickled unit, one saved by an older version included."""
@@ -3200,16 +3203,20 @@ class CompositionalUnit(TemporalUnit):
 
     def _note_authorship(self, node, names, below, env_id=None):
         """An author other than envelope ``env_id`` wrote or cleared *names*
-        at *node*, and at every leaf under it when ``below``."""
+        at *node*.
+
+        A write above the notes holds for them as long as they stand under
+        it: taken out from there, they are the envelope's again. ``below``
+        says that it touched the notes themselves: cleared ones stay clear.
+        """
         nodes = None
         for other, record in self._envelope_records.items():
             shared = record['pfields'].intersection(names)
             if other == env_id or not shared:
                 continue
             if nodes is None:
-                nodes = {node}
-                if below:
-                    nodes.update(self._rt.subtree_leaves(node))
+                nodes = ({node, *self._rt.subtree_leaves(node)} if below
+                         else {node})
             record['yields'].update((n, p) for n in nodes for p in shared)
 
     def _envelope_takes(self, env_id, leaf, pfield):
@@ -3646,12 +3653,9 @@ class CompositionalUnit(TemporalUnit):
             for pfield in desc["pfields"]:
                 if self._wrote(env_id, data.get(pfield)):
                     owned.append((leaf, pfield))
-                elif data.get('proportion', 1) >= 0:
-                    # Decided once, the first time the note is heard under it.
-                    if self._envelope_takes(env_id, leaf, pfield):
-                        owned.append((leaf, pfield))
-                    else:
-                        record['yields'].add((leaf, pfield))
+                elif (data.get('proportion', 1) >= 0
+                        and self._envelope_takes(env_id, leaf, pfield)):
+                    owned.append((leaf, pfield))
         if owned:
             # ``curve_window`` must ride through, or the first structural
             # edit after a split undoes the split's own value preservation
@@ -4716,6 +4720,11 @@ class CompositionalUnit(TemporalUnit):
         rebake dies inside ``_compute_timing_cache``. That is what the
         announcement gate is for.)
         """
+        leaves, heads = self._surface_before
+        self._surface_before = (
+            {mapping[n] for n in leaves if n in mapping},
+            {mapping[n]: mapping[h] for n, h in heads.items()
+             if n in mapping and h in mapping})
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
         self._remap_control_envelopes(mapping)
@@ -4740,10 +4749,17 @@ class CompositionalUnit(TemporalUnit):
         if getattr(self._rt, '_announcing_leaf_surface', False):
             for env_id, desc in list(self._control_envelopes.items()):
                 self._split_envelope_at_instrument_changes(env_id, desc)
+            self._surface_before = self._read_surface()
         # a correspondence published to a mirror target is keyed by the ids
         # that just moved, so it no longer describes this unit
         self._mirror_id_map = None
         self._mirror_bind_targets = None
+
+    def _read_surface(self):
+        """The leaves, and the head of every tie continuation among them."""
+        return (set(self._rt.leaf_nodes),
+                {tail: group[0] for group in self._rt.tie_groups
+                 for tail in group[1:]})
 
     def _remap_bind_memo(self, mapping):
         if not self._bind_memo:
@@ -4921,12 +4937,10 @@ class CompositionalUnit(TemporalUnit):
             )
 
     def _growth_eligible(self, authored):
-        """The notes an edit may hand an overlay as growth, or ``None``.
+        """The notes an edit may hand an overlay as growth.
 
-        ``None`` unless the edit said what it placed -- today only
-        ``move_subtree`` does (see
-        ``CompositionalTree._announce_leaf_surface_change``). Otherwise the
-        notes it placed, the notes the overlay held before it (``authored``,
+        The notes it placed: those ``move_subtree`` says it carried, or, for
+        every other edit, the ones that were not on the surface before it; the notes the overlay held before it (``authored``,
         its pre-edit members), and the tie tails of those as the surface
         stood before the edit: "already under this overlay" is the half a
         set of placed leaves cannot say.
@@ -4942,10 +4956,11 @@ class CompositionalUnit(TemporalUnit):
         (F32).
         """
         placed = getattr(self._rt, '_leaf_surface_placed', None)
-        if placed is None:
-            return None
         heads_before = getattr(self._rt, '_leaf_surface_heads_before',
                                None) or {}
+        if placed is None:
+            leaves_before, heads_before = self._surface_before
+            placed = set(self._rt.leaf_nodes) - leaves_before
         authored = tuple(authored or ())
         eligible = set(placed).union(authored)
         authored_set = set(authored)
@@ -5115,9 +5130,8 @@ class CompositionalUnit(TemporalUnit):
         # already existed and is therefore the verb that can leave a note
         # the composer did not select BETWEEN members (SLUR-A2). Both halves
         # pass it, through ``_growth_eligible`` (the envelope half since F32).
-        # The growth verbs still pass nothing, so closing ABSORB-1 still
-        # means giving the seam the pre-edit leaf surface for them, which is
-        # its own chunk.
+        # Every other edit is compared with the surface before it. ABSORB-1
+        # is still open: that surface is what closing it needs.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -5405,11 +5419,11 @@ class CompositionalUnit(TemporalUnit):
                 span, self._split_group_span(d), d["endpoint"])
             if now is not None and now != d.get("baked_timing"):
                 return True
-            # A note nobody has written since it was silent, now sounding.
-            yields = self._envelope_records[env_id]['yields']
+            # A note nobody has written since it was silent, now sounding, or
+            # one that left a group with a later author.
             return any(
-                (n, p) not in yields
-                and not self._wrote(env_id, rx.get_node_data(n).get(p))
+                not self._wrote(env_id, rx.get_node_data(n).get(p))
+                and self._envelope_takes(env_id, n, p)
                 for n in governed for p in d["pfields"]
                 if rx.get_node_data(n).get('proportion', 1) >= 0)
 
@@ -6229,6 +6243,8 @@ class CompositionalUnit(TemporalUnit):
                     if n in above)
         # The counters that MINT ids travel too, or the copy could mint one of
         # these again and two unrelated envelopes would read as one.
+        if not renumber:
+            other._overdrawn_envelopes = set(self._overdrawn_envelopes)
         other._next_envelope_id = max(other._next_envelope_id,
                                       0 if renumber else self._next_envelope_id)
         other._next_envelope_split_group = max(other._next_envelope_split_group,

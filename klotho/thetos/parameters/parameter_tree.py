@@ -478,7 +478,7 @@ class ParameterLayer(TreeLayer):
         self._reject_reserved_keys(tree, kwargs.keys(), 'pfield')
         self._write_pfields(
             tree, node, {k: plain_value(v) for k, v in kwargs.items()})
-        self._announce_authored(tree, node, kwargs)
+        self._announce_authored(tree, node, kwargs, below=False)
 
     @staticmethod
     def _announce_authored(tree, node, names, below=True):
