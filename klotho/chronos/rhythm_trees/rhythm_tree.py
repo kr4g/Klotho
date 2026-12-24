@@ -198,7 +198,9 @@ def _check_meas(meas, name):
     A float is refused: Python has already divided ``6/8`` into ``0.75``, and
     neither the 6 nor the 8 can be recovered (it built a 3/4 bar; ``4/4``
     built 1/1). A bar of no length is refused: its notes last 0 seconds and
-    still count as sounding.
+    still count as sounding. So is a negative one, which a RhythmTree read as
+    a bar of rests and a TemporalUnit as a bar of notes: silence is written in
+    the proportions, never in the signature.
 
     *name* is the caller's own word for the argument (``meas`` or
     ``tempus``). Returns the :class:`Meas`.
@@ -215,6 +217,12 @@ def _check_meas(meas, name):
             f"{name} cannot have a numerator of zero; got {meas!r}. A bar of "
             f"no length has no room for a note. For silence, write a bar of "
             f"rest."
+        )
+    if checked.numerator * checked.denominator < 0:
+        raise ValueError(
+            f"{name} cannot be negative; got {meas!r}. For a bar of rest, "
+            f"write {name}='{abs(checked)}' and make the proportions "
+            f"negative, or one rest: (-1,)."
         )
     return checked
 
@@ -396,7 +404,7 @@ class RhythmTree(Tree):
             :class:`~klotho.chronos.temporal_units.TemporalUnit` applies
             (:func:`_check_span`). Default is 1.
         meas : Meas, Fraction, or str, optional
-            The time signature, of non-zero length. A float is refused:
+            The time signature, of positive length. A float is refused:
             write ``'6/8'``, not ``6/8``, which Python reads as ``0.75``.
             Default is ``'1/1'``.
         subdivisions : tuple, optional
@@ -409,7 +417,7 @@ class RhythmTree(Tree):
         ------
         ValueError
             If *span* is not a positive integer or ``Fraction`` (SPAN-1,
-            SPAN-2), if *meas* has a numerator of zero, if *subdivisions*
+            SPAN-2), if *meas* is zero or negative, if *subdivisions*
             is empty at the TOP level (RT-30), or if it fails
             :meth:`_validate_s_grammar`.
         TypeError

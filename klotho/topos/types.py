@@ -44,7 +44,11 @@ class Unit:
     Wraps a numeric magnitude with unit metadata, supporting transparent
     NumPy array operations via ``__array__`` and ``__array_ufunc__``.
 
-    NumPy functions keep the unit: ``np.add(cent(700), 2)`` is 702 cents.
+    NumPy's elementwise functions (its ufuncs) keep the unit:
+    ``np.add(cent(700), 2)`` is 702 cents. So does a division of two
+    quantities in one unit, whose answer is really a plain number: use
+    ``.magnitude`` for a ratio of two units. Other NumPy functions, such as
+    ``np.clip`` and ``np.mean``, return plain numbers.
     A comparison returns plain booleans. Two different units do not combine:
     ``np.add(cent(700), ratio('3/2'))`` raises ``TypeError``. Two quantities
     in the same unit do, such as a real onset and a real duration, both in
@@ -93,7 +97,8 @@ class Unit:
             magnitudes[1 - scaled] = np.asarray(magnitudes[1 - scaled],
                                                 dtype=float)
         else:
-            for other in units[1:]:
+            named = [kwargs.get('initial'), *(kwargs.get('out') or ())]
+            for other in units[1:] + [x for x in named if isinstance(x, Unit)]:
                 if not kind._same_kind(other):
                     raise TypeError(
                         f"{ufunc.__name__} cannot combine {kind.unit_type} "
@@ -107,6 +112,8 @@ class Unit:
         if out is not None:
             kwargs['out'] = tuple(x.magnitude if isinstance(x, Unit) else x
                                   for x in out)
+        if isinstance(kwargs.get('initial'), Unit):
+            kwargs['initial'] = kwargs['initial'].magnitude
         result = getattr(ufunc, method)(*magnitudes, **kwargs)
         if out is not None:
             return out[0] if len(out) == 1 else out

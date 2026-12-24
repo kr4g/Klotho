@@ -1000,7 +1000,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         :class:`~klotho.chronos.rhythm_trees.RhythmTree` applies, decided
         by one shared predicate (ruling ON-5). Default is 1.
     tempus : Meas, Fraction, int, or str, optional
-        The time signature, of non-zero length. A float is refused: write
+        The time signature, of positive length. A float is refused: write
         ``'6/8'``, not ``6/8``, which Python reads as ``0.75``. Default is
         ``'4/4'``.
     prolatio : tuple or str, optional
@@ -1066,7 +1066,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         else:
             attributed.add('tempus')
 
-        self._rt     = self._set_rt(span, abs(_check_meas(tempus, 'tempus')), prolatio)
+        self._rt     = self._set_rt(span, _check_meas(tempus, 'tempus'), prolatio)
         self._real_times = {}
 
         # `is None`, not truthiness: beat=0/bpm=0 used to coerce silently

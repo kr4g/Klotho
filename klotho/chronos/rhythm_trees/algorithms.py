@@ -14,6 +14,7 @@ Pseudocode for numbered algorithms by Karim Haddad unless otherwise noted.
 Sources (docket DOC-1/DOC-2/DOC-7)
 ----------------------------------
 The numbered algorithms and the figures cited throughout this module come
+from collections.abc import Iterable
 from Haddad, Karim, *L'Unite Temporelle : Une approche pour l'ecriture de
 la duree et de sa quantification* ("The Temporal Unit: An approach to the
 writing of duration and its quantification"), doctoral thesis, Sorbonne
@@ -69,6 +70,14 @@ def _refuses_a_tree(instead, check=None):
                     f"ids. For a RhythmTree rt, pass {instead}."
                 )
             if check is not None:
+                # Any sequence of weights will do, as in the RhythmTree
+                # constructor: a numpy array, a generator.
+                if not isinstance(seq, (tuple, list, str)) and isinstance(seq, Iterable):
+                    seq = tuple(seq)
+                    if args:
+                        args = (seq, *args[1:])
+                    else:
+                        kwargs[first] = seq
                 check(seq)
             return verb(*args, **kwargs)
         return guarded
