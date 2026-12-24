@@ -686,7 +686,8 @@ def flatten(obj):
     result re-temporalises at the unit's own beat/bpm, so it sounds
     identical to the source (exact onsets and durations), with one term
     per sounding event and ``sum(|prolatio|) == meas.numerator``.
-    Idempotent; a no-op exactly on already-canonical input.
+    Idempotent. The spelling is the coarsest one, so the tempus can change
+    even for a one-level unit: ``4/4 (2 2)`` becomes ``2/2 (1 1)``.
 
     Parameters
     ----------

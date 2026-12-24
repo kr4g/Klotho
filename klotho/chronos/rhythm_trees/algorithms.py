@@ -31,11 +31,64 @@ from typing import Tuple
 from fractions import Fraction
 import numbers
 from math import gcd, lcm, prod
-from functools import reduce
+from functools import reduce, wraps
+from inspect import signature
 import numpy as np
 from typing import Union
 
+
+def _refuses_a_tree(instead, check=None):
+    """Mark a verb whose first argument is a SEQUENCE of numbers. (OPS-24)
+
+    A :class:`RhythmTree`, like every Klotho graph, iterates as its node
+    ids. A verb that loops over its argument therefore read ids 0, 1, 2 ...
+    as proportions and returned a plausible wrong answer. Every verb here
+    that takes an S part or a list of ratios wears this decorator; a new one
+    should too.
+
+    Parameters
+    ----------
+    instead : str
+        What to pass, for a tree the caller has named ``rt``.
+    check : callable, optional
+        A further check, run on the first argument before the verb.
+    """
+    def decorate(verb):
+        first = next(iter(signature(verb).parameters))
+
+        @wraps(verb)
+        def guarded(*args, **kwargs):
+            if not args and first not in kwargs:
+                return verb(**kwargs)      # Python's own arity message
+            seq = args[0] if args else kwargs[first]
+            from klotho.topos.graphs.core import GraphCore
+            if isinstance(seq, GraphCore):
+                raise TypeError(
+                    f"{verb.__name__} takes a sequence of numbers, not a "
+                    f"{type(seq).__name__}, which would be read as its node "
+                    f"ids. For a RhythmTree rt, pass {instead}."
+                )
+            if check is not None:
+                check(seq)
+            return verb(*args, **kwargs)
+        return guarded
+    return decorate
+
+
+def _check_s(subdivs):
+    """Hold an S part to the grammar the RhythmTree constructor uses."""
+    from .rhythm_tree import RhythmTree
+    RhythmTree._validate_s_grammar(subdivs)
+
+
+def _sum_abs(S):
+    """:func:`sum_proportions` for an S that is already checked."""
+    return sum(int(abs(s[0] if isinstance(s, (tuple, list)) else s))
+               for s in S)
+
+
 # Algorithm 1: MeasureRatios
+@_refuses_a_tree('rt.subdivisions', _check_s)
 def measure_ratios(subdivs:tuple[int]) -> Tuple[Fraction]:
     """
     Transform the subdivisions of a rhythm tree into fractional proportions.
@@ -49,31 +102,53 @@ def measure_ratios(subdivs:tuple[int]) -> Tuple[Fraction]:
     ----------
     subdivs : tuple of int or tuple
         The subdivision part (S) of a rhythm tree. Elements may be plain
-        integers or nested ``(D, S)`` tuples for sub-trees.
+        integers or nested ``(D, S)`` tuples for sub-trees. A negative
+        integer is a rest, and a whole float such as ``2.0`` is a tied 2,
+        as everywhere in a rhythm tree.
 
     Returns
     -------
     tuple of Fraction
-        The fractional proportions for every leaf of the tree.
+        The fractional proportions for every leaf of the tree: one per
+        leaf, so a tied leaf keeps its own. A rest is negative, and so is
+        every leaf inside a resting group ``(-D, S)``.
+
+    Raises
+    ------
+    TypeError
+        If given a tree instead of its S part.
+    ValueError
+        If a proportion is zero, a bool, a fractional number or malformed:
+        the rule of the ``RhythmTree`` constructor.
 
     Examples
     --------
     >>> measure_ratios((1, 1, 1))
     (Fraction(1, 3), Fraction(1, 3), Fraction(1, 3))
     """
+    return _leaf_ratios(subdivs)
+
+
+def _leaf_ratios(subdivs):
+    """The recursion of :func:`measure_ratios`, on a checked S part."""
     # div = sum(abs(s[0]) if isinstance(s, tuple) else abs(s) for s in subdivs)
-    div = sum_proportions(subdivs)
+    div = _sum_abs(subdivs)
     result = []
-    for s in subdivs:  
-        if isinstance(s, tuple):
-            D, S = s
-            ratio = Fraction(D, div)
-            result.extend([ratio * el for el in measure_ratios(S)])
+    for s in subdivs:
+        if isinstance(s, (tuple, list)):
+            D, S = int(s[0]), s[1]
+            # an empty group is a leaf, as it is in a RhythmTree
+            inner = _leaf_ratios(S) or (Fraction(1),)
+            # A resting group rests everything in it. Multiplying the signs
+            # instead made a rest inside a resting group sound.
+            result.extend(-abs(el) * Fraction(-D, div) if D < 0
+                          else el * Fraction(D, div) for el in inner)
         else:
-            result.append(Fraction(s, div))
+            result.append(Fraction(int(s), div))
     return tuple(result)
 
 # Algorithm 2: ReducedDecomposition
+@_refuses_a_tree('measure_ratios(rt.subdivisions)')
 def reduced_decomposition(lst:Tuple[Fraction], meas:Fraction) -> Tuple[Fraction]:
     """
     Reduce proportions relative to a time signature (Tempus).
@@ -97,6 +172,7 @@ def reduced_decomposition(lst:Tuple[Fraction], meas:Fraction) -> Tuple[Fraction]
     return tuple(Fraction(f.numerator * meas.numerator, f.denominator * meas.denominator) for f in lst)
 
 # Algorithm 3: StrictDecomposition
+@_refuses_a_tree('measure_ratios(rt.subdivisions)')
 def strict_decomposition(lst:Tuple[Fraction], meas) -> tuple:
     """
     Decompose proportions into a duration-preserving common-denominator form.
@@ -289,9 +365,21 @@ def flatten(rt) -> 'object':
     leaf grid) — and with ``functools.reduce``, whose fold shape belongs
     to :func:`fuse`. A projection, not an identity: the result sounds
     identical (exact Fraction onsets and durations), carries one term per
-    sounding event with ``sum(|prolatio|) == meas.numerator``, is
-    idempotent, and is a no-op exactly on already-canonical input.
-    ``3/4 (2 1 1 1) => 15/20 (6 3 3 3)``.
+    sounding event with ``sum(|prolatio|) == meas.numerator``, and is
+    idempotent. ``3/4 (2 1 1 1) => 15/20 (6 3 3 3)``.
+
+    **The canonical spelling is the COARSEST one.** The denominator is the
+    least common multiple of the event durations, each in lowest terms, and
+    the span is folded in to leave 1. So two trees with the same events and
+    the same durations have the same flattening, which is what makes it a
+    test for equal sound. The price is that a one-level, untied tree is
+    returned unchanged only if it is already on that coarsest grid::
+
+        4/4 (1 1 1 1)  =>  4/4 (1 1 1 1)     unchanged
+        4/4 (2 2)      =>  2/2 (1 1)         the bar is re-spelled
+        6/8 (2 2 2)    =>  3/4 (1 1 1)       the bar is re-spelled
+
+    Keep the source tree if its time signature matters.
 
     Parameters
     ----------
@@ -315,7 +403,14 @@ def flatten(rt) -> 'object':
             f"{type(rt).__name__}. For TemporalUnits use "
             f"klotho.chronos.temporal_units.algorithms.flatten."
         )
-    return fuse(decompose(rt))
+    from .meas import Meas
+    # decompose leaves the sum of a tie group unreduced. Reduced here, or
+    # 4/4 (1 1.0 1 1.0) would flatten to 4/4 (2 2), and that to 2/2 (1 1).
+    return fuse(
+        RhythmTree(span=1, meas=Meas(part.meas.to_fraction()),
+                   subdivisions=part.subdivisions)
+        for part in decompose(rt)
+    )
 
 
 # ------------------------------------------------------------------------------------
@@ -1031,6 +1126,33 @@ def evide(rt):
 
 # ------------------------------------------------------------------------------------
 
+def _exact_weights(ratios):
+    """The ratios of :func:`ratios_to_subdivs` as Fractions, or a refusal."""
+    out = []
+    for i, r in enumerate(ratios):
+        if isinstance(r, bool) or not isinstance(r, numbers.Rational):
+            raise TypeError(
+                f"ratios[{i}] must be a Fraction or an int; got "
+                f"{type(r).__name__}: {r!r}. Write an exact ratio, e.g. "
+                f"Fraction(1, 3)."
+            )
+        f = Fraction(int(r.numerator), int(r.denominator))
+        if f == 0:
+            raise ValueError(
+                f"ratios[{i}] is zero, and a note of no length cannot be "
+                f"written in a rhythm tree. Leave it out; for a rest, use a "
+                f"negative ratio."
+            )
+        out.append(f)
+    if not out:
+        raise ValueError(
+            "ratios is empty: there is nothing to turn into subdivisions. "
+            "Pass at least one ratio."
+        )
+    return out
+
+
+@_refuses_a_tree('measure_ratios(rt.subdivisions)')
 def ratios_to_subdivs(ratios:tuple[Fraction]) -> tuple[int]:
     """
     Convert a sequence of fractional ratios to integer subdivisions.
@@ -1040,21 +1162,31 @@ def ratios_to_subdivs(ratios:tuple[Fraction]) -> tuple[int]:
 
     Parameters
     ----------
-    ratios : tuple of Fraction
-        The fractional ratios to convert.
+    ratios : tuple of Fraction or int
+        The fractional ratios to convert, at least one. A negative ratio is
+        a rest and stays negative.
 
     Returns
     -------
     tuple of int
         The equivalent integer subdivisions in lowest terms.
+
+    Raises
+    ------
+    TypeError
+        If given a tree, or a ratio that is not exact (a float, a str).
+    ValueError
+        If *ratios* is empty or holds a zero.
     """
+    ratios = _exact_weights(ratios)
     common_denom = reduce(lcm, (abs(f.denominator) for f in ratios), 1)
     ints = [int(f * common_denom) for f in ratios]
-    overall_gcd = reduce(gcd, ints)
+    overall_gcd = reduce(gcd, ints, 0)     # from 0, or a lone rest turns positive
     return tuple(x // overall_gcd for x in ints)
 
 # ------------------------------------------------------------------------------------
 
+@_refuses_a_tree('rt.subdivisions')
 def auto_subdiv(subdivs:tuple[int], n:int=1) -> tuple[tuple[int]]:
     """
     Automatically subdivide each element of S using a rotational scheme.
@@ -1132,6 +1264,42 @@ def auto_subdiv_matrix(matrix, rotation_offset=1):
         result.append(tuple(new_row))
     return tuple(result)
 
+def _check_periods(lst):
+    """The numbers of a rhythm pair as Python ints, or a refusal. (RP-1)"""
+    periods = []
+    for i, x in enumerate(lst):
+        if isinstance(x, bool) or not isinstance(x, numbers.Integral):
+            raise TypeError(
+                f"a rhythm pair takes whole numbers; got "
+                f"{type(x).__name__} at lst[{i}]: {x!r}. Use an int, "
+                f"e.g. (3, 4)."
+            )
+        if x <= 0:
+            raise ValueError(
+                f"a rhythm pair takes positive numbers; got {int(x)} at "
+                f"lst[{i}]. Each one is a count of equal beats, so use 1 or "
+                f"more."
+            )
+        periods.append(int(x))
+    if not periods:
+        raise ValueError(
+            "a rhythm pair needs numbers to superimpose; got none. Pass at "
+            "least two, e.g. (3, 4)."
+        )
+    if len(periods) == 2:
+        a, b = periods
+        g = gcd(a, b)
+        if g > 1:
+            raise ValueError(
+                f"({a}, {b}) is not a rhythm pair: {a} and {b} are both "
+                f"divisible by {g}, so the two pulses meet again before the "
+                f"cycle ends and one rhythm is repeated {g} times. Use "
+                f"({a // g}, {b // g}), which is that rhythm once."
+            )
+    return tuple(periods)
+
+
+@_refuses_a_tree('the numbers to superimpose, e.g. (3, 4)')
 def rhythm_pair(lst:Tuple, MM:bool=True) -> Tuple:
     """
     Generate a rhythmic sequence from the superimposition of pulse grids.
@@ -1141,10 +1309,19 @@ def rhythm_pair(lst:Tuple, MM:bool=True) -> Tuple:
     intervals. The ``MM`` flag controls whether grids are spaced by
     ``total_product // x`` (metric modulation mode) or by ``x`` directly.
 
+    Two numbers with a common factor are not a rhythm pair and are refused:
+    Haddad's definition asks for two coprime periods, and gives 21 : 7,
+    34 : 32 and 26 : 13 as numbers that do not make one. For two numbers
+    both modes give the same intervals.
+
+    For three or more numbers the cycle is their product. If two of them
+    share a factor, that runs past the point where periods of those lengths
+    first meet again, so the ``MM=False`` intervals repeat within it.
+
     Parameters
     ----------
     lst : tuple of int
-        The integers defining each pulse grid.
+        The integers defining each pulse grid, all positive.
     MM : bool, optional
         If True, use metric modulation spacing. Default is True.
 
@@ -1152,7 +1329,16 @@ def rhythm_pair(lst:Tuple, MM:bool=True) -> Tuple:
     -------
     tuple of int
         The inter-onset intervals of the combined grid.
+
+    Raises
+    ------
+    TypeError
+        If a number is not a whole number, or *lst* is a tree.
+    ValueError
+        If *lst* is empty, holds a number below 1, or holds two numbers with
+        a common factor.
     """
+    lst = _check_periods(lst)
     total_product = prod(lst)
     if MM:
         sequences = [np.arange(0, total_product + 1, total_product // x) for x in lst]
@@ -1525,6 +1711,7 @@ def segment(rt, factor=_SEGMENT_FACTOR_UNSET, tie: bool = False) -> tuple:
 
 # ------------------------------------------------------------------------------------
 
+@_refuses_a_tree('rt.subdivisions', _check_s)
 def sum_proportions(S:tuple) -> int:
     """
     Sum the absolute values of the top-level proportions of a subdivision.
@@ -1540,17 +1727,26 @@ def sum_proportions(S:tuple) -> int:
     Returns
     -------
     int
-        The sum of absolute top-level proportions.
-    """
-    return sum(abs(s[0]) if isinstance(s, tuple) else abs(s) for s in S)
+        The sum of absolute top-level proportions. A tied ``2.0`` counts 2.
 
+    Raises
+    ------
+    TypeError
+        If given a tree instead of its S part.
+    ValueError
+        If a proportion breaks the rule of the ``RhythmTree`` constructor.
+    """
+    return _sum_abs(S)
+
+@_refuses_a_tree('rt.subdivisions', _check_s)
 def measure_complexity(subdivs:tuple) -> bool:
     """
     Determine whether a subdivision structure contains complex (non-binary) rhythms.
 
-    Recursively traverses the tree. For any nested ``(D, S)`` element,
+    Recursively traverses the whole tree. For any nested ``(D, S)`` element,
     if the sum of S is not a power of two and does not equal D, the
-    rhythm is considered complex.
+    rhythm is considered complex. Rests and ties do not count: a resting
+    group is judged as the same group sounding.
 
     Parameters
     ----------
@@ -1563,16 +1759,17 @@ def measure_complexity(subdivs:tuple) -> bool:
         True if the tree contains complex (non-binary) rhythms.
     """
     for s in subdivs:
-        if isinstance(s, tuple):
+        if isinstance(s, (tuple, list)):
             D, S = s
-            div = sum_proportions(S)
+            div = _sum_abs(S)
             # XXX - only works for binary meters!!!
-            if bin(div).count("1") != 1 and div != D:
+            if S and bin(div).count("1") != 1 and div != abs(D):
                 return True
-            else:
-                return measure_complexity(S)
+            if measure_complexity(S):
+                return True
     return False
 
+@_refuses_a_tree('rt.subdivisions')
 def clean_subdivs(subdivs:tuple) -> tuple:
     """
     Clean and normalize a subdivision tuple.
