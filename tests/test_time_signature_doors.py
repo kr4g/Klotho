@@ -37,6 +37,15 @@ def test_a_bar_of_no_length_is_refused(name, build, empty):
         build(empty)
 
 
+@each_door
+@pytest.mark.parametrize('negative', ['-4/4', Fraction(-3, 4), Meas(4, -4), -1])
+def test_a_negative_bar_is_refused_and_the_message_shows_a_rest(name, build, negative):
+    # A RhythmTree read it as a bar of rests and a TemporalUnit as a bar of
+    # notes (TEMPUS-2): silence belongs in the proportions.
+    with pytest.raises(ValueError, match=rf"{name} cannot be negative.*\(-1,\)"):
+        build(negative)
+
+
 @pytest.mark.parametrize('written, spelling', [
     ('6/8', '6/8'), (Meas(6, 8), '6/8'), (Fraction(3, 4), '3/4'), (1, '1/1'), ('4//4', '4/4'),
 ])

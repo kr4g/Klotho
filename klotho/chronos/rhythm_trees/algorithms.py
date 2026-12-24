@@ -27,6 +27,7 @@ Temporal Unit itself -- the EARLIER and primary source is his 2008 chapter
 written in English. See :mod:`klotho.chronos.temporal_units.temporal` for
 the full citations of all three sources.
 """
+from collections.abc import Iterable
 from typing import Tuple
 from fractions import Fraction
 import numbers
@@ -69,6 +70,14 @@ def _refuses_a_tree(instead, check=None):
                     f"ids. For a RhythmTree rt, pass {instead}."
                 )
             if check is not None:
+                # Any sequence of weights will do, as in the RhythmTree
+                # constructor: a numpy array, a generator.
+                if not isinstance(seq, (tuple, list, str)) and isinstance(seq, Iterable):
+                    seq = tuple(seq)
+                    if args:
+                        args = (seq, *args[1:])
+                    else:
+                        kwargs[first] = seq
                 check(seq)
             return verb(*args, **kwargs)
         return guarded
