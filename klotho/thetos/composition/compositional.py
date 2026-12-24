@@ -3229,11 +3229,15 @@ class CompositionalUnit(TemporalUnit):
         along with the group, so it is the group's own.
         """
         rx = self._rt._rx
-        value = rx.get_node_data(leaf).get(pfield)
-        if value is not None or pfield in rx.get_node_data(leaf):
-            return self._wrote(env_id, value)
         record = self._envelope_records[env_id]
         yields = record['yields']
+        data = rx.get_node_data(leaf)
+        if pfield in data:
+            if self._wrote(env_id, data[pfield]):
+                return True
+            # Entered, so that notes this one grows know whose it is.
+            yields.add((leaf, pfield))
+            return False
         node = leaf
         while node is not None:
             if (node, pfield) in yields:
@@ -3935,7 +3939,9 @@ class CompositionalUnit(TemporalUnit):
         Raises
         ------
         KeyError
-            If ``env_id`` is not a live envelope handle on this UC.
+            If ``env_id`` is not a live envelope handle on this UC. The
+            handle of an envelope that was wholly drawn over is accepted
+            once; it has nothing left to unset.
         """
         if isinstance(env_id, (list, tuple, set, frozenset)):
             for one in list(env_id):

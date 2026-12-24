@@ -52,17 +52,24 @@ def _reanchor_contained_envelopes(original_uc, sub_uc, group):
         sub_uc._envelope_records[new_env_id] = sub_uc._new_envelope_record(
             desc["pfields"], sub_uc._rt.leaf_nodes)
         # The head's value is on the new root. Where the envelope wrote it, it
-        # is the envelope's on the new notes too; a value written over the
-        # envelope since is the new root's own.
+        # belongs to the envelope and to the new notes, and the root gets what
+        # the head would have without it. A value written over the envelope
+        # since is the new root's own.
         head = original_uc._rt._rx[group[0]]
+        default = original_uc._rt.pfield_items(
+            original_uc._rt.parent(group[0]))
+        root = sub_uc._rt.root
         for pfield in desc["pfields"]:
+            if not original_uc._wrote(env_id, head.get(pfield)):
+                sub_uc._envelope_records[new_env_id]['yields'].add(
+                    (root, pfield))
+                continue
             for leaf in sub_uc._rt.leaf_nodes:
-                if original_uc._wrote(env_id, head.get(pfield)):
-                    sub_uc._rt._rx[leaf][pfield] = EnvelopeValue(
-                        head[pfield], new_env_id)
-                else:
-                    sub_uc._envelope_records[new_env_id]['yields'].update(
-                        ((sub_uc._rt.root, pfield), (leaf, pfield)))
+                sub_uc._rt._rx[leaf][pfield] = EnvelopeValue(
+                    head[pfield], new_env_id)
+            sub_uc._rt._rx[root].pop(pfield, None)
+            if pfield in default:
+                sub_uc._rt._rx[root][pfield] = default[pfield]
         sub_uc._rt._param_layer._effective_cache = None
         sub_uc._control_envelopes[new_env_id] = {
             "envelope": desc["envelope"],

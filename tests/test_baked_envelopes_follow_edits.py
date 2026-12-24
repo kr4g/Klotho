@@ -649,3 +649,57 @@ def test_a_scaled_copy_knows_the_handles_of_envelopes_drawn_over():
     uc, first = _drawn(False)
     uc.apply_envelope(LINE, 'amp', node=uc._rt.root)
     (uc * F(2)).remove_envelope(first)
+
+
+def test_removing_the_envelope_of_a_part_leaves_nothing_on_it():
+    from klotho.chronos.temporal_units.algorithms import decompose
+    uc, _ = _drawn(True, (1,), Envelope([0.2, 0.8], times=[1]), pfields={'amp': 0.1})
+    part = list(decompose(uc, prolatio=(1, 1, 1, 1)))[0]
+    assert _amps(part) == [0.2] * 4
+    (handle,) = part._control_envelopes
+    part.remove_envelope(handle)
+    assert _amps(part) == [0.1] * 4
+
+
+@both_modes
+def test_a_cleared_note_stays_cleared_when_the_notes_are_numbered_anew(control):
+    uc, _ = _drawn(control, pfields={'amp': 0.1})
+    uc._rt.remove_pfields(uc._rt.leaf_nodes[2], ['amp'])
+    uc._rt.insert_child(uc._rt.root, 0, proportion=1)
+    _scale(uc)
+    assert [a == 0.1 for a in _amps(uc)] == [False, False, False, True, False]
+
+
+def test_a_first_note_silent_when_it_was_drawn_stays_outside_the_range():
+    uc, _ = _drawn(False, (-1, 1, 1, 1))
+    assert _amps(uc)[1:] == pytest.approx([0, 1 / 3, 2 / 3], abs=1e-6)
+    uc.make_sounding(uc._rt.leaf_nodes[0])
+    uc.subdivide(uc._rt.leaf_nodes[3], (1, 1))
+    assert _amps(uc) == pytest.approx([0, 0, 1 / 3, 2 / 3, 5 / 6], abs=1e-6)
+
+
+def test_a_new_note_under_two_envelopes_belongs_to_the_later():
+    uc = _bar()
+    uc.apply_envelope(LINE, 'amp', node=uc._rt.root)
+    uc.apply_envelope(Envelope([5, 5], times=[1]), 'amp', node=uc._rt.leaf_nodes[:3])
+    uc._rt.subdivide(uc._rt.leaf_nodes[1], (1, 1))
+    uc._rt.insert_child(uc._rt.parent(uc._rt.leaf_nodes[1]), 1, proportion=1)
+    assert _amps(uc) == [5, 5, 5, 5, 5, 0.75]
+
+
+def test_a_rest_that_is_drawn_over_takes_the_new_curve_when_it_sounds():
+    uc, _ = _drawn(False)
+    uc.make_rest(uc._rt.leaf_nodes[1])
+    uc.apply_envelope(Envelope([5, 5], times=[1]), 'amp', node=uc._rt.root)
+    uc.make_sounding(uc._rt.leaf_nodes[1])
+    assert _amps(uc) == [5] * 4
+
+
+@both_modes
+def test_a_group_value_handed_to_its_notes_still_counts_when_they_are_split(control):
+    """`scale` dissolves the groups and gives each note what it inherited."""
+    uc, _ = _drawn(control, ((2, (1, 1)), 1, 1))
+    uc.set_pfields(uc._rt.successors(uc._rt.root)[0], amp=0.3)
+    uc._rt.scale(3, 2)
+    uc._rt.subdivide(uc._rt.leaf_nodes[0], (1, 1))
+    assert _amps(uc)[:3] == [0.3] * 3
