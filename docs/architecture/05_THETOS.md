@@ -111,6 +111,14 @@ flowchart LR
 
 Amplitude ↔ Decibel conversions use `ampdb` / `dbamp` from dynatos.
 
+### Arithmetic
+
+NumPy functions keep the unit, and comparisons return plain booleans.
+Two different units raise `TypeError` instead of combining:
+`np.add(cent(700), ratio('3/2'))` has no answer.  Two quantities in the
+same unit combine (a real onset and a real duration are both seconds),
+and a frequency times or over a ratio or a partial is a frequency.
+
 ### Factory Functions
 
 Lowercase convenience constructors exported at the top level:
