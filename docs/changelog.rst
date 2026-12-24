@@ -4,6 +4,14 @@ Changelog
 Unreleased
 ----------
 
+* **A mixer for** ``Score`` (see :doc:`mixer`): ``Score.track`` takes ``gain``,
+  ``pan``, ``width``, ``pan_law``, ``mute``, ``sends``, ``out`` and ``notes``;
+  ``Parallel`` runs effects side by side; every number may be a curve, laid
+  over named items with ``over``. New effects ``kl_duck`` and ``kl_comp`` can
+  listen to another track. ``play(score, solo='lead')`` plays tracks alone
+* **Changed:** declaring a track a second time merges with the first
+  declaration, as it already did for ``'main'``. It used to raise
+  "already exists"
 * **Removed the dead TidalCycles SynthDef bank**
   (``assets/tidal_synthdefs_add.scd``, 31 definitions). It had never been
   compiled: zero ``.scsyndef`` files, zero manifest entries, and no

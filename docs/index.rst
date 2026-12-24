@@ -82,6 +82,14 @@ Browse the interactive tutorial series directly in your browser — no installat
 
 `Interactive Tutorials <https://kr4g.github.io/Klotho/>`_
 
+Guides
+------
+
+.. toctree::
+   :maxdepth: 1
+
+   mixer
+
 API Documentation
 -----------------
 
