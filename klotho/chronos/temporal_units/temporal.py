@@ -1653,7 +1653,12 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                         raise ValueError(f'Invalid string: {prolatio}')
             
             case _:
-                raise ValueError(f'Invalid prolatio type: {type(prolatio)}')
+                raise ValueError(
+                    f"prolatio must be a tuple of proportions or one of 'd', "
+                    f"'r', 'p' and 's'; got {type(prolatio).__name__}: "
+                    f"{prolatio!r}. Three equal parts are (1, 1, 1), or "
+                    f"(1,) * 3; tuple(x) turns a list into one."
+                )
 
     def _compute_timing_cache(self):
         """Recompute real-time onset/duration cache for all nodes.

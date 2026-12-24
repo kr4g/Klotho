@@ -9,6 +9,7 @@ notation.
 See: https://support.ircam.fr/docs/om/om6-manual/co/RT.html
 """
 import numbers
+from collections.abc import Iterable
 from fractions import Fraction
 from math import lcm
 from typing import Union, Tuple
@@ -566,6 +567,18 @@ class RhythmTree(Tree):
                 return tuple(convert_to_tuple(x) for x in item)
             return item
         
+        if isinstance(children, RhythmTree):
+            raise TypeError(
+                "subdivisions cannot be a RhythmTree: iterating one yields its "
+                "node ids, not its proportions. Pass rt.subdivisions for the "
+                "same figure, or (1, rt) to nest it beside another part."
+            )
+        if isinstance(children, str) or not isinstance(children, Iterable):
+            raise TypeError(
+                f"subdivisions must be a tuple of proportions; got "
+                f"{type(children).__name__}: {children!r}. Three equal parts "
+                f"are (1, 1, 1), or (1,) * 3; one undivided note is (1,)."
+            )
         return tuple(convert_to_tuple(child) for child in children)
 
     @staticmethod
@@ -975,6 +988,10 @@ class RhythmTree(Tree):
     def __repr__(self):
         return self.__str__()
     
+    def _is_rest(self, node):
+        """Whether *node* is silent: a negative proportion, on a leaf or a group."""
+        return self[node].get('proportion', 1) < 0
+
     def _written_meas(self, node):
         """The time signature to write over *node* standing as its own bar.
 
@@ -982,10 +999,10 @@ class RhythmTree(Tree):
         bars of 6/8 are 12/8), because reducing it changes the meter: 6/8 and
         3/4 last as long and are counted differently. Any other node has a
         duration and no written signature, so it takes the duration in lowest
-        terms. A rest keeps its negative sign.
+        terms. Never negative: a rest is silent through its proportions.
         """
         if node != self.root:
-            return Meas(self[node]['metric_duration'])
+            return Meas(abs(self[node]['metric_duration']))
         meas, span = self.meas, Fraction(self.span)
         num, den = meas.numerator * span.numerator, meas.denominator
         if num % span.denominator:
@@ -997,8 +1014,8 @@ class RhythmTree(Tree):
         
         The subtree becomes a new RhythmTree with:
         - span = 1
-        - meas = metric_duration of the selected node; for the root, the
-          tree's written time signature (6/8 stays 6/8)
+        - meas = length of the selected node, never negative; for the root,
+          the tree's written time signature (6/8 stays 6/8)
         - subdivisions = reconstructed from the subtree structure
         
         Parameters
@@ -1025,7 +1042,10 @@ class RhythmTree(Tree):
         if isinstance(subdivisions_structure, tuple) and len(subdivisions_structure) > 1:
             subdivisions = subdivisions_structure[1]
         else:
-            subdivisions = (1,)
+            # A leaf has no subdivisions of its own. Its silence is the sign
+            # of its proportion; (1,) under a negative meas was all rests to
+            # RhythmTree and one sounding note to TemporalUnit (TEMPUS-2).
+            subdivisions = (-1,) if self._is_rest(node) else (1,)
         
         if self[node].get('metric_duration') is None:
             meas = '1/1'

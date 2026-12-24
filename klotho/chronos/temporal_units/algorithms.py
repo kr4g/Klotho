@@ -410,7 +410,7 @@ def decompose(ut: Union[TemporalUnit, 'CompositionalUnit'], prolatio: Union[tupl
                     node_prolatio = 'r' if is_rest else next(prolatio_cycle)
                 unit = TemporalUnit(
                     span     = 1,
-                    tempus   = abs(ut._rt._written_meas(node)),
+                    tempus   = ut._rt._written_meas(node),
                     prolatio = node_prolatio,
                     beat     = ut._beat,
                     bpm      = ut._bpm
