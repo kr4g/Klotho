@@ -208,8 +208,9 @@ def pitchclass_to_freq(pitchclass: str, octave: int = 4, cent_offset: float = 0.
         octave 4 is the note below C4. Default is 4.
     cent_offset : float, optional
         Microtonal offset in cents. Default is 0.0.
-    hz_round : int, optional
-        Decimal places for rounding the result. Default is 4.
+    hz_round : int or None, optional
+        Decimal places for rounding the result; ``None`` for no rounding.
+        Default is 4.
     A4_Hz : float, optional
         Reference frequency for A4. Default is 440.0.
     A4_MIDI : int, optional
@@ -231,4 +232,4 @@ def pitchclass_to_freq(pitchclass: str, octave: int = 4, cent_offset: float = 0.
     midi = midi - A4_MIDI
     midi = midi + cent_offset / 100
     frequency = A4_Hz * (2 ** (midi / 12))
-    return round(frequency, hz_round)
+    return frequency if hz_round is None else round(frequency, hz_round)

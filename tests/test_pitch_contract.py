@@ -132,6 +132,36 @@ def test_aud62_a_pitch_too_low_to_have_a_frequency_still_compares():
     assert low == Pitch('C-20') and low < Pitch('C4') and len({low, Pitch('C-20')}) == 1
 
 
+def test_aud62_a_note_equals_the_note_it_is_moved_to():
+    # 128 named notes, moved by every tempered interval up to two octaves.
+    names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+    notes = [Pitch(name, octave) for octave in range(0, 9) for name in names]
+    wrong = [(str(a), k) for i, a in enumerate(notes) for k in range(-24, 25)
+             if 0 <= i + k < len(notes) and a.transpose(cent(100 * k)) != notes[i + k]]
+    assert wrong == []
+    assert all(Pitch.from_freq(p.freq) == p for p in notes)
+    assert Pitch('C4').transpose(2) == Pitch('C5') == Pitch('C4').equave_shift(1)
+    assert Pitch('Db4') == Pitch('C#4')
+
+
+def test_aud62_moving_away_and_back_is_the_same_pitch():
+    for start in ('C0', 'C4', 'E4-14c', 'F#7+33.3c'):
+        p = Pitch(start)
+        for step in ('3/2', '7/5', '81/80', cent(701.955), cent(-386.31)):
+            q = p.transpose(step)
+            back = cent(-step.magnitude.item()) if not isinstance(step, str) else 1 / Fraction(step)
+            assert q.transpose(back) == p != q
+            assert q.at_octave(q.octave) == q
+            assert q.at_octave(q.octave + 2) == q.transpose(4)
+
+
+def test_aud62_written_cents_and_common_commas_stay_apart():
+    a = Pitch('A4')
+    assert a.transpose(cent(701.955)) == a.transpose('3/2')
+    assert a.transpose('32805/32768') != a                      # schisma, 1.95 cents
+    assert a.transpose(cent(0.02)) != a
+
+
 def test_aud62_equal_pitches_answer_every_comparison_as_equal():
     a = Pitch._from_exact_freq(440.0)
     b = Pitch._from_exact_freq(440.0000001)
@@ -144,11 +174,11 @@ def test_aud62_distinct_pitches_stay_distinct():
     assert len({Pitch('C4'), Pitch('C5'), Pitch('G4')}) == 3
 
 
-# Two frequencies < 1e-6 Hz apart on either side of a rounding boundary of the
-# key, which rounds cents above 1 Hz to five decimals (here 10537.000005):
-# distinct pitches under Pitch.__eq__, equal under the old tolerance.
-_STRADDLE_P = 2 ** (10537.0000049 / 1200)
-_STRADDLE_Q = 2 ** (10537.0000051 / 1200)
+# Two frequencies < 1e-6 Hz apart on either side of half a step of the key, which
+# counts 1/64 cent from A4: distinct pitches under Pitch.__eq__, equal under
+# the old tolerance.
+_STRADDLE_P = 440.0 * 2 ** ((0.5 / 64 - 1e-7) / 1200)
+_STRADDLE_Q = 440.0 * 2 ** ((0.5 / 64 + 1e-7) / 1200)
 
 
 @pytest.mark.parametrize("kind", ["absolute", "relative"])

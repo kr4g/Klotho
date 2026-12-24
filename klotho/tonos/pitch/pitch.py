@@ -21,14 +21,16 @@ _PITCH_STRING = re.compile(
     r"\s*$"
 )
 
-# Pitch equality and hashing share one key: the frequency on a cents scale
-# starting at 1 Hz, rounded to this many decimal places. Where the scale
-# starts matters. In hertz, simple ratios of the four-decimal frequencies
-# behind note names land exactly on a rounding boundary, and so do written
-# cents counted from A4; there the last bit of the arithmetic would decide
-# whether one note reached by two routes is equal to itself. Counted from
-# 1 Hz, neither falls on a boundary except by accident.
-_CENTS_KEY_DECIMALS = 5
+# Pitch equality and hashing share one key: the distance from A4 counted in
+# steps of 1/64 cent, to the nearest step. An exact key and not a tolerance,
+# because only an equivalence relation can agree with a hash; so what matters is
+# that no pitch people write sits half-way between two steps, where the last bit
+# of the arithmetic would decide whether a note reached by two routes equals
+# itself. Counted from A4, every tempered note sits exactly on a step. Written
+# cents of up to six decimals cannot fall half-way (that takes seven), and
+# just ratios do so only by accident. A step is wide enough for the four
+# decimals ``freq`` has: ``Pitch.from_freq(p.freq) == p`` for a named pitch.
+_KEY_STEPS_PER_CENT = 64
 
 
 def _transposition_interval(interval):
@@ -100,10 +102,11 @@ class Pitch:
     hertz, so ``Pitch("C4").freq`` is 261.6256 and not 261.6255653. That is
     under 0.01 cent from C1 up. Transposing keeps the exact product.
 
-    Two pitches are equal when they agree to a hundred-thousandth of a cent
-    (both rounded to it on one scale); the partial and the spelling (``C#``
-    or ``Db``) do not take part. Ordering and ``hash`` use the same rounded
-    number, so equal pitches hash equal and dedupe in a ``set``.
+    Two pitches are equal when they lie within the same 1/64 of a cent, a
+    difference nobody hears. So a note equals itself however it was reached:
+    ``Pitch("C4").transpose(cent(400)) == Pitch("E4")``. The partial and the
+    spelling (``C#`` or ``Db``) do not take part. Ordering and ``hash`` use
+    the same measure, so equal pitches hash equal and dedupe in a ``set``.
 
     Examples
     --------
@@ -124,7 +127,10 @@ class Pitch:
     'Pitch(A5, 880.00 Hz)'
     """
     
-    __slots__ = ('_pitchclass', '_octave', '_cents_offset', '_partial', '_freq')
+    # _freq is what ``freq`` reports, four decimals for a named pitch. _exact is
+    # the same frequency unrounded, for comparing and transposing.
+    __slots__ = ('_pitchclass', '_octave', '_cents_offset', '_partial', '_freq',
+                 '_exact')
     
     def __init__(self, pitch_input=None, octave=4, cents_offset=0.0, partial=1):
         if isinstance(pitch_input, str):
@@ -160,7 +166,9 @@ class Pitch:
             self._cents_offset = cents_offset
             self._partial = partial
             self._freq = pitchclass_to_freq(pitch_input, octave, cents_offset)
-    
+        self._exact = pitchclass_to_freq(self._pitchclass, octave, cents_offset,
+                                         hz_round=None)
+
     @classmethod
     def from_freq(cls, freq: float, partial: Union[int, float, Fraction] = 1):
         """
@@ -178,10 +186,13 @@ class Pitch:
         Pitch
             A new Pitch instance corresponding to the given frequency.
         """
-        return cls(*freq_to_pitchclass(freq), partial=partial)
+        p = cls(*freq_to_pitchclass(freq), partial=partial)
+        p._exact = float(freq)
+        return p
 
     @classmethod
-    def _from_exact_freq(cls, freq: float, partial: Union[int, float, Fraction] = 1):
+    def _from_exact_freq(cls, freq: float, partial: Union[int, float, Fraction] = 1,
+                         exact: float = None):
         """Build a Pitch that carries *freq* EXACTLY.
 
         The public constructor re-derives the frequency from the symbolic
@@ -189,6 +200,9 @@ class Pitch:
         exact frequencies (reference x ratio) and must not lose them to
         that round-trip. Symbolic fields (pitchclass/octave/cents) are
         still derived for display.
+
+        ``exact`` is the frequency to compare and transpose by, when *freq*
+        was reckoned from a named pitch's rounded one.
         """
         pc, octave, cents = freq_to_pitchclass(freq)
         p = cls.__new__(cls)
@@ -197,6 +211,7 @@ class Pitch:
         p._cents_offset = cents
         p._partial = partial
         p._freq = freq
+        p._exact = float(freq if exact is None else exact)
         return p
 
     @classmethod
@@ -287,10 +302,9 @@ class Pitch:
         # and only an exact key (not a tolerance) makes == an equivalence
         # relation that a hash can agree with. Partial and spelling do not
         # take part: the same sounding frequency is the same pitch.
-        freq = float(self._freq)
-        if freq <= 0:                   # Pitch('C-20') rounds to 0 Hz
+        if self._exact <= 0:
             return -math.inf
-        return round(1200.0 * math.log2(freq), _CENTS_KEY_DECIMALS)
+        return round(1200 * _KEY_STEPS_PER_CENT * math.log2(self._exact / A4_Hz))
 
     def __eq__(self, other):
         if not isinstance(other, Pitch):
@@ -423,7 +437,8 @@ class Pitch:
             factor = 2.0 ** (value / 1200.0)
         else:
             factor = float(value)
-        return Pitch._from_exact_freq(self.freq * factor, partial=self.partial)
+        return Pitch._from_exact_freq(self._freq * factor, partial=self.partial,
+                                      exact=self._exact * factor)
 
     def equave_shift(self, n: int, equave: Union[int, Fraction, str] = '2/1') -> 'Pitch':
         """
@@ -473,7 +488,10 @@ class Pitch:
         >>> Pitch('G5').at_octave(3)
         Pitch(G3, 196.00 Hz)
         """
-        return Pitch(self.pitchclass, octave, self.cents_offset, self.partial)
+        p = Pitch(self.pitchclass, octave, self.cents_offset, self.partial)
+        # The cents offset is rounded for display; the pitch is not.
+        p._exact = self._exact * 2.0 ** (octave - self.octave)
+        return p
 
     def with_partial(self, partial: Union[int, float, Fraction]) -> 'Pitch':
         """
@@ -495,6 +513,7 @@ class Pitch:
         new_pitch._cents_offset = self._cents_offset
         new_pitch._partial = partial
         new_pitch._freq = self._freq
+        new_pitch._exact = self._exact
         return new_pitch
         
     def __repr__(self):
