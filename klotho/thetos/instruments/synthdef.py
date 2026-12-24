@@ -6,6 +6,7 @@ from pathlib import Path
 from .base import Instrument, Kit, Effect
 from ._shared import (
     canonical_def_name, ss_synth_controls, load_ss_manifest, load_ss_kinds,
+    setting_kind, without_unit,
 )
 
 _ORDER_PREFIX_RE = re.compile(r'^\d+[_-]')
@@ -216,6 +217,8 @@ class SynthDefFX(Effect):
         Initial parameter values set on the node at creation time.  Any of
         them may be a curve instead of a number: an ``Envelope``, a function
         of seconds, or either laid over part of the score with ``over(...)``.
+        Typed units are converted where the setting has one: a level takes
+        ``decibel(-6)``, a frequency ``midi(69)``.
 
         ``key='kick'`` names the track an effect listens to besides its own
         (``kl_duck``, ``kl_comp``, and any effect with a ``keyBus`` control).
@@ -234,8 +237,10 @@ class SynthDefFX(Effect):
             initial_args.get('key'), str) else None
         # A list is one setting with several curves; a tuple would be read as
         # one value for each voice of a chord wherever pfields are lowered.
-        initial_args = {k: list(v) if isinstance(v, tuple) else v
-                        for k, v in initial_args.items()}
+        initial_args = {
+            k: list(v) if isinstance(v, tuple) else without_unit(
+                v, setting_kind(k), f"{k!r} of effect {defName!r}")
+            for k, v in initial_args.items()}
         super().__init__(name=defName, pfields=initial_args)
         self._defName = defName
         self._key = key

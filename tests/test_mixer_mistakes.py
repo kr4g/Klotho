@@ -58,6 +58,94 @@ def notices(call):
     return got
 
 
+# --- units ------------------------------------------------------------------
+
+@pytest.mark.parametrize('given_,factor', [
+    (decibel(6), PLUS_6), (decibel(-6), MINUS_6), (decibel(0), 1),
+    (amplitude(0.5), 0.5)])
+def test_a_level_may_be_given_in_decibels(given_, factor):
+    s = lead(gain=given_, sends={'r': given_, 'p': pre(given_)}, inserts=[
+        Parallel([dry, (given_, FX('kl_comp'))])])
+    s.track('r')
+    s.track('p')
+    d = desk(s)
+    assert d['strips']['lead']['gain'] == pytest.approx(factor, rel=1e-6)
+    assert [x['gain'] for x in d['sends']['lead']] == pytest.approx(
+        [factor, factor], rel=1e-6)
+    chain = convert_score_to_sc_events(s)['meta']['inserts']['lead']
+    assert chain[0]['branches'][1]['gain'] == pytest.approx(factor, rel=1e-6)
+
+
+def test_a_curve_may_be_given_in_decibels():
+    assert table(lead(gain=Env([decibel(-6), decibel(6)]))) == pytest.approx(
+        (MINUS_6, PLUS_6), rel=1e-6)
+    assert table(lead(gain=[decibel(0), over(
+        Env([0, decibel(-6)]), 'chorus')])) == pytest.approx(
+        (0, MINUS_6), rel=1e-6)
+    assert table(lead(gain=lambda t: decibel(6))) == pytest.approx(
+        (PLUS_6, PLUS_6), rel=1e-6)
+    assert table(lead(gain=over(decibel(-6), 'verse'))) == pytest.approx(
+        (MINUS_6, MINUS_6), rel=1e-6)
+    assert desk(lead(gain=lambda t: decibel(6)))['strips']['lead'][
+        'gain'] == pytest.approx(PLUS_6, rel=1e-6)
+
+
+def test_the_envelope_that_was_given_is_left_alone():
+    e = Env([decibel(-6), decibel(0)])
+    lead(gain=e)
+    assert [v.unit_type for v in e.values] == ['decibel', 'decibel']
+
+
+def test_an_effect_setting_takes_the_unit_it_is_measured_in():
+    assert FX('kl_reverb', gain=decibel(-6)).args['gain'] == pytest.approx(
+        MINUS_6, rel=1e-6)
+    assert FX('kl_comp', thresh=decibel(-20)).args['thresh'] == pytest.approx(
+        0.1, rel=1e-6)
+    assert FX('lofi_tape', bumpDb=decibel(3)).args['bumpDb'] == 3
+    # A4 is MIDI 69 and 6900 midicents.
+    for a4 in (frequency(440), midi(69), midicent(6900)):
+        got = FX('kl_lpf', freq=a4).args['freq']
+        assert got == pytest.approx(440) and type(got) is float
+    assert table(lead(inserts=[FX('kl_lpf', freq=Env(
+        [midi(69), midi(81)]))])) == pytest.approx((440, 880))
+
+
+def test_a_curve_over_the_notes_takes_units_too():
+    assert table(lead(notes={'amp': Env([decibel(-6), decibel(0)])})
+                 ) == pytest.approx((MINUS_6, 1), rel=1e-6)
+    assert table(lead(notes={'freq': Env([midi(69), midi(81)])})
+                 ) == pytest.approx((440, 880))
+
+
+@pytest.mark.parametrize('call,says', [
+    (lambda: lead(gain=midi(60)), r"gain of track 'lead'.* in midi: 60 MIDI"),
+    (lambda: lead(pan=decibel(0)), r"pan of track 'lead'.* in decibel: 0 dB"),
+    (lambda: lead(gain=Env([0, cent(3)])), r"gain of track 'lead'.* in cent"),
+    (lambda: lead(sends={'r': over(midi(1), 'verse')}),
+     r"the send from 'lead' to 'r'.* in midi"),
+    (lambda: FX('kl_reverb', room=decibel(-6)),
+     r"'room' of effect 'kl_reverb'.* in decibel"),
+    (lambda: FX('kl_lpf', freq=decibel(-6)),
+     r"'freq' of effect 'kl_lpf'.* in decibel.*frequency, midi, midicent"),
+    (lambda: lead(gain=decibel([-6, -3])), "one number"),
+])
+def test_any_other_unit_is_refused_by_name(call, says):
+    with pytest.raises(TypeError, match=says):
+        call()
+
+
+def test_a_function_that_answers_in_the_wrong_unit():
+    with pytest.raises(TypeError, match="pan of track 'lead'.* in decibel"):
+        desk(lead(pan=lambda t: decibel(0)))
+
+
+@pytest.mark.skipif(not (HAS_NODE and HAS_SCSYNTH), reason="needs scsynth")
+def test_a_note_and_a_fader_six_decibels_up_sound_alike():
+    """decibel(6) on the fader is a factor of 1.995, not of 6."""
+    a, b = render(lead()), render(lead(gain=decibel(6)))
+    assert abs(b).max() / abs(a).max() == pytest.approx(PLUS_6, rel=1e-3)
+
+
 # --- Parallel without its brackets ------------------------------------------
 
 @pytest.mark.parametrize('make', [

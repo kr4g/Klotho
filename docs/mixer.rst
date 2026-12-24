@@ -36,7 +36,8 @@ Eight things to do
    score.track('pad', gain=0.5)
 
 ``gain=1`` is the level as played and ``0.5`` is half of it (6 dB less). If you think in decibels, write
-``gain=dbamp(-6)`` with ``from klotho.dynatos import dbamp``. ``mute=True`` silences a track, and
+``gain=decibel(-6)`` with ``from klotho.thetos import decibel``; sends, branches, the points of an ``Env`` and the
+levels among an effect's settings take it too. ``mute=True`` silences a track, and
 ``play(score, solo='pad')`` plays it alone, with its reverb.
 
 2. Place parts left and right

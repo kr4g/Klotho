@@ -46,7 +46,7 @@ from klotho.thetos.composition.mixer import (
     knob,
     needs_strip,
 )
-from klotho.thetos.instruments._shared import load_ss_manifest
+from klotho.thetos.instruments._shared import load_ss_manifest, setting_kind
 
 # The control synths step or read their table at this spacing at the coarsest.
 _FRAME_SECONDS = 0.03
@@ -92,7 +92,7 @@ def _initial(setting, score):
 
 def _fx_curves(fx):
     """``{setting: Knob}`` for the settings of *fx* given as curves."""
-    return {k: knob(v, f"{k!r} of effect {fx.name!r}")
+    return {k: knob(v, f"{k!r} of effect {fx.name!r}", kind=setting_kind(k))
             for k, v in getattr(fx, 'args', {}).items() if is_moving(v)}
 
 
@@ -346,7 +346,7 @@ def _samples(over, dur, setting, what):
         values = np.asarray(
             curve.sample(np.linspace(0.0, curve.total_time, n)), dtype=float)
     else:
-        values = np.array([curve_number(curve(float(t)), what)
+        values = np.array([curve_number(curve(float(t)), what, setting.kind)
                            for t in np.linspace(0.0, dur, n)])
     if setting.lo is not None or setting.hi is not None:
         values = np.clip(values, setting.lo, setting.hi)

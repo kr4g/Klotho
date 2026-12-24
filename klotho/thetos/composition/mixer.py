@@ -23,6 +23,7 @@ messages is ``klotho.utils.playback.supersonic.mixer_lowering``.
 
 from __future__ import annotations
 
+import copy
 import math
 from difflib import get_close_matches
 from uuid import uuid4
@@ -30,6 +31,9 @@ from uuid import uuid4
 import numpy as np
 
 from klotho.dynatos.envelopes import Envelope
+from klotho.thetos.instruments._shared import (
+    load_ss_manifest, setting_kind, without_unit,
+)
 from klotho.thetos.instruments.base import Effect
 
 __all__ = ['Parallel', 'dry', 'pre', 'over']
@@ -135,9 +139,10 @@ def is_moving(value):
 class Knob:
     """One checked mixer setting: a resting value and the curves on it."""
 
-    __slots__ = ('rest', 'curves', 'lo', 'hi')
+    __slots__ = ('rest', 'curves', 'lo', 'hi', 'kind')
 
-    def __init__(self, rest, curves, lo, hi):
+    def __init__(self, rest, curves, lo, hi, kind=None):
+        self.kind = kind
         self.rest = rest
         self.curves = curves
         self.lo = lo
@@ -157,7 +162,7 @@ class Knob:
         if isinstance(c, Envelope):
             v = float(c.values[0])
         elif callable(c):
-            v = curve_number(c(0.0), 'the function')
+            v = curve_number(c(0.0), 'the function', self.kind)
         else:
             v = float(c)
         return self.clip(v)
@@ -170,7 +175,8 @@ class Knob:
         return v
 
 
-def curve_number(v, what):
+def curve_number(v, what, kind=None):
+    v = without_unit(v, kind, what)
     if isinstance(v, (bool, np.bool_)):     # mute=lambda t: t > 2
         return float(v)
     if not _is_number(v):
@@ -178,12 +184,35 @@ def curve_number(v, what):
     return float(v)
 
 
-def knob(value, what, lo=None, hi=None, rest_allowed=True):
+def _curve_without_units(curve, kind, what):
+    """*curve* with typed units among its values turned into numbers.
+
+    A copy when there are any: the envelope belongs to the composer. Its
+    shape between two points stays its own, so decibels are converted at the
+    points and a straight line is straight in level.
+    """
+    if not isinstance(curve, Envelope):
+        return without_unit(curve, kind, what)
+    given = curve.values
+    values = [without_unit(v, kind, what) for v in given]
+    if all(a is b for a, b in zip(given, values)):
+        return curve
+    curve = copy.copy(curve)
+    curve._values = values
+    curve._at_time_cache = {}
+    return curve
+
+
+def knob(value, what, lo=None, hi=None, rest_allowed=True, kind=None):
     """Check one mixer value and return it as a :class:`Knob`.
+
+    *kind* says which typed units it understands (see
+    :func:`~klotho.thetos.instruments._shared.setting_kind`).
 
     A plain number outside ``lo..hi`` is refused; a curve is held at the
     limit while it plays, because a curve that grazes its limit is ordinary.
     """
+    value = without_unit(value, kind, what)
     if isinstance(value, bool):
         value = float(value)
     if _is_number(value):
@@ -196,18 +225,19 @@ def knob(value, what, lo=None, hi=None, rest_allowed=True):
             raise ValueError(
                 f"{what} is a plain number, and a plain number belongs on the "
                 f"notes themselves; give a curve here")
-        return Knob(v, [], lo, hi)
+        return Knob(v, [], lo, hi, kind)
     parts = list(value) if isinstance(value, (list, tuple)) else [value]
     rest, curves = None, []
     for i, part in enumerate(parts):
         if isinstance(part, bool):
             part = float(part)
         if i == 0 and len(parts) > 1 and _is_number(part):
-            rest = knob(part, what, lo, hi, rest_allowed).rest
+            rest = knob(part, what, lo, hi, rest_allowed, kind).rest
         elif isinstance(part, Over):
-            curves.append(part)
+            curves.append(Over(_curve_without_units(part.curve, kind, what),
+                               part.first, part.last))
         elif isinstance(part, Envelope) or callable(part):
-            curves.append(Over(part))
+            curves.append(Over(_curve_without_units(part, kind, what)))
         else:
             raise TypeError(
                 f"{what} must be a number, an Envelope, a function of "
@@ -215,7 +245,7 @@ def knob(value, what, lo=None, hi=None, rest_allowed=True):
                 f"got {part!r}")
     if not curves:
         raise TypeError(f"{what} is an empty list")
-    return Knob(rest, curves, lo, hi)
+    return Knob(rest, curves, lo, hi, kind)
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +349,8 @@ class Parallel:
                                     f"got {b!r}")
                 level, b = b
             self.branches.append(
-                (knob(level, f"the level of Parallel branch {i}", 0),
+                (knob(level, f"the level of Parallel branch {i}", 0,
+                      kind='level'),
                  _chain(b)))
 
     @property
@@ -422,7 +453,8 @@ def channel_settings(name, stated):
     for key, value in stated.items():
         what = f"{key} of track {name!r}"
         if key in _LIMITS:
-            out[key] = knob(value, what, *_LIMITS[key])
+            out[key] = knob(value, what, *_LIMITS[key],
+                            kind='level' if key == 'gain' else None)
         elif key == 'pan_law':
             if value not in PAN_LAWS:
                 raise ValueError(f"pan_law of track {name!r} must be "
@@ -445,7 +477,7 @@ def channel_settings(name, stated):
                     f"notes={{'cutoff': Envelope([200, 2000])}}")
             out[key] = {
                 p: knob(v, f"{p!r} for the notes of track {name!r}",
-                        rest_allowed=False)
+                        rest_allowed=False, kind=setting_kind(p))
                 for p, v in value.items()}
     return out
 
@@ -464,7 +496,8 @@ def _sends(name, value):
                             f"it sends to")
         is_pre = isinstance(level, Pre)
         out[to] = (knob(level.level if is_pre else level,
-                        f"the send from {name!r} to {to!r}", 0), is_pre)
+                        f"the send from {name!r} to {to!r}", 0,
+                        kind='level'), is_pre)
     return out
 
 
