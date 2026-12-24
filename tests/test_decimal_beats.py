@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from klotho.chronos import TemporalUnit as UT
+from klotho.chronos.types import beat
 from klotho.chronos.utils import beat_duration, metric_modulation, tempo_for_duration
 from klotho.thetos import CompositionalUnit as UC
 
@@ -22,7 +23,7 @@ WRITTEN = [
     (0.0625, Fraction(1, 16)), (1.5, Fraction(3, 2)), (0.333333, Fraction(333333, 10 ** 6)),
     (np.float64(0.1), Fraction(1, 10)), (np.float32(0.1), Fraction(1, 10)),
     ('0.1', Fraction(1, 10)), (Decimal('0.1'), Fraction(1, 10)), (1e-06, Fraction(1, 10 ** 6)),
-    (2.0, Fraction(2)),
+    (2.0, Fraction(2)), (beat(0.1), Fraction(1, 10)), (beat('1/3'), Fraction(1, 3)),
 ]
 
 
@@ -34,6 +35,7 @@ def test_a_unit_keeps_the_decimal_as_written(unit, beat, meant):
 
 @pytest.mark.parametrize('beat, fraction', [
     (1 / 3, '1/3'), (2 / 3, '2/3'), (1 / 7, '1/7'), (0.3333333, '1/3'), ('0.3333333', '1/3'), (1 / 12, '1/12'),
+    (1 / 1024, '1/1024'), (1 / 128, '1/128'), (beat(1 / 3), '1/3'),
 ])
 def test_more_than_six_places_are_refused_with_the_fraction(beat, fraction):
     with pytest.raises(ValueError, match=rf"beat='{fraction}'") as refusal:
@@ -41,7 +43,7 @@ def test_more_than_six_places_are_refused_with_the_fraction(beat, fraction):
     assert refusal.type is ValueError
 
 
-@pytest.mark.parametrize('beat, fraction', [(-0.25, '1/4'), (-0.1, '1/10'), ('-1/8', '1/8')])
+@pytest.mark.parametrize('beat, fraction', [(-0.25, '1/4'), (-0.1, '1/10'), (-0.0007, '7/10000'), ('-1/8', '1/8')])
 def test_a_negative_beat_is_refused_with_the_fraction(beat, fraction):
     with pytest.raises(ValueError, match=rf"beat='{fraction}'"):
         UT(tempus='4/4', beat=beat, bpm=60)
@@ -70,3 +72,17 @@ def test_the_tempo_helpers_read_a_beat_the_same_way():
                  lambda: metric_modulation(60, '1/4', 1 / 3), lambda: tempo_for_duration('1/1', 1 / 3, 4)):
         with pytest.raises(ValueError, match="'1/3'"):
             call()
+
+
+@pytest.mark.parametrize('wrong, fraction', [(-0.25, '1/4'), (0, '1/4'), ('-1/8', '1/8')])
+def test_the_tempo_helpers_refuse_what_is_not_positive(wrong, fraction):
+    for call in (lambda: beat_duration('1/4', 60, wrong), lambda: metric_modulation(60, wrong, '1/4'),
+                 lambda: metric_modulation(60, '1/4', wrong), lambda: tempo_for_duration('1/1', wrong, 4)):
+        with pytest.raises(ValueError, match=f"='{fraction}'"):
+            call()
+
+
+def test_a_short_float32_does_not_let_a_long_decimal_through():
+    assert beat_duration('1/1', 60, np.float32(0.1)) == 10.0
+    with pytest.raises(ValueError, match='six decimal places'):
+        beat_duration('1/1', 60, 0.10000000149011612)

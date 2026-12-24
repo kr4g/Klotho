@@ -1004,7 +1004,9 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         (``(1, (1, ()))``) is fine. Default is ``'d'``.
     beat : Fraction, int, float, str, or None, optional
         The beat reference for tempo calculation. When None, defaults to
-        ``1/tempus-denominator`` (6/8 gets 1/8) — a default for now, an
+        ``1/tempus-denominator`` (6/8 gets 1/8). A decimal is read as it is
+        written (``0.1`` is ``1/10``); one of more than six places is
+        refused, with the fraction to write. That default is one for now, an
         ambient-context read later (NEW-39); never "tempo-free", which is
         what a bare :class:`RhythmTree` is. Must be positive. Default is
         None.

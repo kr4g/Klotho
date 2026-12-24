@@ -34,6 +34,8 @@ import math
 import random
 import warnings
 
+import pytest
+
 from klotho.thetos import CompositionalUnit as UC
 from klotho.thetos.composition.compositional import CompositionalTree
 
@@ -341,6 +343,20 @@ class TestTheNotesStateTheTieException:
         assert [g for g in uc._rt.tie_groups if len(g) > 1] == [(2, 3)]
         assert _specs(uc) == {0: (2, 4, 5)}, _specs(uc)
 
+    @pytest.mark.parametrize('slurred, left', [((3, 4, 5), {0: (4, 5)}), ((3, 4), {})])
+    def test_a_tie_into_a_note_of_another_instrument_does_not_grow_the_slur(self, slurred, left):
+        # No slur can be drawn across a change of instrument, so none grows
+        # across one: 2~3 belongs to the first instrument's note, and what is
+        # left of the slur stays if it is two notes.
+        uc = UC(tempus='5/4', prolatio=(1, 1, 1, 1, 1), beat='1/4', bpm=60, inst='kl_tri')
+        for leaf in (1, 2):
+            uc.set_instrument(leaf, 'kl_saw')
+        uc.apply_slur(node=list(slurred))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            uc._rt.set_node_data(3, tied=True)
+        assert _specs(uc) == left, _specs(uc)
+
     def test_a_tie_into_a_note_with_its_own_slur_leaves_it_under_that_one(self):
         # Slurs 1-2 and 3-4-5. Tying 3 to 2 makes 2~3 the end of the first
         # slur; 4 and 5 keep the second. No note is under two slurs.
@@ -471,10 +487,9 @@ def test_a_move_refuses_only_notes_the_composer_left_out():
         # of a note the composer left out. The tie snap then takes that note
         # in whole (R15), music moved INTO a slurred note joining likewise
         # (Ryan, 2026-08-30). That path runs on the members themselves, before
-        # any growth is considered, is unchanged by SLUR-A2, and is a
-        # contested musical question filed for a ruling; this test neither
-        # blesses nor forbids it. A re-tied TAIL is judged: it was never a
-        # member.
+        # any growth is considered, is unchanged by SLUR-A2, and is
+        # the rule of the class above. A re-tied TAIL is judged: it was never
+        # a member.
         leaves_now = set(uc._rt.leaf_nodes)
         members_now = set()
         for m in members:

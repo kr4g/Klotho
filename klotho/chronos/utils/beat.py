@@ -38,6 +38,9 @@ def _read_beat(beat) -> Fraction:
     ``0.1`` is ``1/10`` and not the binary number nearest to it. Raises what
     ``Fraction`` raises for anything that is no number.
     """
+    from ..types import Beat
+    if isinstance(beat, Beat):
+        beat = beat.magnitude.item()
     if isinstance(beat, numbers.Integral):
         return Fraction(int(beat))  # np.int64 would stay as the numerator
     if isinstance(beat, numbers.Rational) or not isinstance(beat, numbers.Real):
@@ -48,29 +51,45 @@ def _read_beat(beat) -> Fraction:
 def _check_places(beat, value: Fraction, name='beat') -> Fraction:
     """Return *value*, or refuse a decimal of more than six places.
 
-    Such a decimal is the result of a division (``1/3``), not a note value
-    anybody wrote. The message shows the fraction to write.
+    Such a decimal is the result of a division (``1/3``), and does not say
+    which note value was meant. The message shows the fraction to write.
     """
-    written_as_fraction = isinstance(beat, numbers.Rational) or (
-        isinstance(beat, str) and '/' in beat)
-    if not written_as_fraction and (value * 10 ** 6).denominator != 1:
+    from ..types import Beat
+    if isinstance(beat, Beat):  # it holds a fraction, perhaps from a decimal
+        clear = value.denominator <= 10 ** 6
+    else:
+        clear = (isinstance(beat, numbers.Rational)
+                 or (isinstance(beat, str) and '/' in beat)
+                 or (value * 10 ** 6).denominator == 1)
+    if not clear:
         raise ValueError(
-            f"{name}={beat!r} has more than six decimal places, so it is no "
-            f"note value anybody wrote. Write the fraction: "
+            f"{name}={beat!r} has more than six decimal places, which does "
+            f"not say exactly which note value is meant. Write the fraction: "
             f"{name}='{_note_value(value)}'."
         )
     return value
 
 
 def _beat_fraction(beat, name='beat') -> Fraction:
-    """``_read_beat`` and ``_check_places`` in one."""
-    return _check_places(beat, _read_beat(beat), name)
+    """Read *beat* and refuse what is no positive note value."""
+    value = _check_places(beat, _read_beat(beat), name)
+    if value <= 0:
+        raise ValueError(
+            f"{name} must be a positive note value such as '1/4'; got "
+            f"{beat!r}. Write {name}='{_note_value(value)}'."
+        )
+    return value
 
 
 def _note_value(value: Fraction) -> str:
-    """The positive note value to suggest in place of *value*."""
-    near = abs(value).limit_denominator(1000) or abs(value)
-    return f"{near.numerator}/{near.denominator}"
+    """The positive note value to suggest in place of *value*: the simplest
+    fraction that agrees with it to six figures."""
+    value = abs(value) or Fraction(1, 4)
+    for largest in (10, 100, 1000, 10 ** 6):
+        near = value.limit_denominator(largest)
+        if abs(near - value) <= value / 10 ** 6:
+            return f"{near.numerator}/{near.denominator}"
+    return f"{value.numerator}/{value.denominator}"
 
 
 def _check_bpm(bpm, omitting="Omit bpm for the default (60)."):
@@ -159,7 +178,7 @@ def beat_duration(ratio:Union[int, float, Fraction, str], bpm:Union[int, float],
     if beat_ratio.numerator <= 0:
         raise ValueError(
             f"beat_ratio must be a positive note value such as '1/4'; got "
-            f"{beat_ratio}"
+            f"{beat_ratio}. Write beat_ratio='{_note_value(beat_ratio)}'."
         )
     return tempo_factor * ratio_value * (beat_ratio.denominator / beat_ratio.numerator)
 
@@ -189,7 +208,8 @@ def _ratio_as_float(ratio) -> float:
 
 def _parse_beat_ratio(beat_ratio) -> Fraction:
     try:
-        return _BEAT_RATIO_CACHE[beat_ratio]
+        # The type is in the key: np.float32(0.1) equals 0.10000000149011612.
+        return _BEAT_RATIO_CACHE[type(beat_ratio), beat_ratio]
     except KeyError:
         pass
     except TypeError:
@@ -197,7 +217,7 @@ def _parse_beat_ratio(beat_ratio) -> Fraction:
     value = _beat_fraction(beat_ratio, 'beat_ratio')
     if len(_BEAT_RATIO_CACHE) >= _PARSE_CACHE_MAX:
         _BEAT_RATIO_CACHE.clear()
-    _BEAT_RATIO_CACHE[beat_ratio] = value
+    _BEAT_RATIO_CACHE[type(beat_ratio), beat_ratio] = value
     return value
 
 def calc_onsets(durations:tuple):

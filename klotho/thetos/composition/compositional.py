@@ -4004,12 +4004,18 @@ class CompositionalUnit(TemporalUnit):
         so whichever way the tie comes about: ``insert_child`` puts a note
         in front of a slurred note marked ``tied``, ``move_subtree`` carries
         one directly behind a note the arc does not cover,
-        ``make_sounding`` wakes the rest in front of one, or the note is
-        marked ``tied`` where it stands. Worked example: a rest, then 3
-        (tied), 4 and 5 slurred, with 3 and 4 under node 2;
-        ``move_subtree(2, 7)`` leaves ``1 5 6~3 4``, and the arc covers 5,
-        6~3 and 4. A note stays under one slur: if the earlier note already
-        has a slur of its own, the tied note goes over to that one.
+        ``make_sounding`` wakes the rest in front of one, the note is marked
+        ``tied`` where it stands, or what stood between the two is taken
+        away. Worked example: a rest, then 3 (tied), 4 and 5 slurred, with 3
+        and 4 under node 2; ``move_subtree(2, 7)`` leaves ``1 5 6~3 4``, and
+        the arc covers 5, 6~3 and 4.
+
+        The slur does not grow where a slur could not have been drawn. If
+        the earlier note plays another instrument, or already lies under
+        another slur, the tied note goes over to it and this slur keeps its
+        remaining notes. If the edit carries the tied note away from them,
+        the runs on either side are slurs of their own. In each case a run
+        left with fewer than two notes is no slur.
 
         **Growing a leaf in one step and in several steps may give different
         arcs**, and this is deliberate rather than a rounding error. Each

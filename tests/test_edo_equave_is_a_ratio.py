@@ -52,3 +52,8 @@ def test_64_itself_is_a_ratio():
 def test_an_equave_that_spans_nothing_is_refused(bad):
     with pytest.raises(ValueError):
         Scale.n_edo(12, bad)
+
+
+@pytest.mark.parametrize('written_as_ratio', [ratio(128), '128/1', Fraction(128)])
+def test_what_is_written_as_a_ratio_is_never_taken_for_cents(written_as_ratio):
+    assert Scale.n_edo(12, written_as_ratio).equave == pytest.approx(8400.0)

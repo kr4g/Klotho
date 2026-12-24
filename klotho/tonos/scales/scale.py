@@ -34,6 +34,9 @@ def _edo_equave_cents(equave) -> float:
     """
     if isinstance(equave, Cent):
         return _resolve_equave(float(equave.magnitude), 'cents', 'Scale.n_edo')
+    # Only a bare number can have been meant as cents.
+    bare = not (isinstance(equave, (Ratio, Fraction))
+                or (isinstance(equave, str) and '/' in equave))
     if isinstance(equave, Ratio):
         equave = equave.magnitude.item()
     elif isinstance(equave, Unit):
@@ -42,7 +45,7 @@ def _edo_equave_cents(equave) -> float:
             f"cent(1200); got {type(equave).__name__}: {equave!r}"
         )
     ratio = _resolve_equave(equave, 'ratios', 'Scale.n_edo')
-    if ratio > _LARGEST_BARE_EQUAVE:
+    if bare and ratio > _LARGEST_BARE_EQUAVE:
         raise ValueError(
             f"Scale.n_edo reads a bare equave as a ratio, and {equave} is "
             f"more than six octaves. If you meant cents, write "
