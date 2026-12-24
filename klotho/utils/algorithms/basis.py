@@ -29,14 +29,23 @@ def monzo_from_ratio(ratio: Union[int, float, Fraction, str], primes: List[int])
     Parameters
     ----------
     ratio : int, float, Fraction, or str
-        The ratio to convert.
+        The ratio to convert, above 0. Prefer a Fraction or a string: a float
+        is taken at its exact binary value, which is right for 1.5 and not
+        for 0.1.
     primes : List[int]
-        Ordered list of prime numbers defining the basis.
+        Ordered list of prime numbers defining the basis. It must hold every
+        prime the ratio is made of.
 
     Returns
     -------
     sympy.Matrix
         Column vector of prime exponents.
+
+    Raises
+    ------
+    ValueError
+        If the ratio needs a prime that is not in *primes*, or is not above
+        0; or if *primes* is not a list of distinct primes.
 
     Examples
     --------
@@ -52,9 +61,40 @@ def monzo_from_ratio(ratio: Union[int, float, Fraction, str], primes: List[int])
     [ 0],
     [ 1]])
     """
-    ratio = Fraction(ratio)
-    factors = to_factors(ratio)
-    return sp.Matrix([factors.get(p, 0) for p in primes])
+    return _monzo(ratio, validate_primes(primes))
+
+
+def _monzo(ratio, primes) -> sp.Matrix:
+    """:func:`monzo_from_ratio` on primes that are already checked.
+
+    Only the primes of the basis are divided out. Factoring the ratio in full
+    could take minutes on what a float such as 0.1 turns into.
+    """
+    given, ratio = ratio, Fraction(ratio)
+    if ratio <= 0:
+        raise ValueError(f"a ratio must be above 0 to have a monzo; got {given!r}.")
+    num, den = ratio.numerator, ratio.denominator
+    exponents = []
+    for p in primes:
+        e = 0
+        while num % p == 0:
+            num, e = num // p, e + 1
+        while den % p == 0:
+            den, e = den // p, e - 1
+        exponents.append(e)
+    if num * den != 1:
+        if isinstance(given, float):
+            fix = (f"A float is read at its exact binary value, {ratio}; "
+                   f"write the ratio as a Fraction or a string, e.g. '1/10'.")
+        elif num * den < 10 ** 12:
+            missing = ', '.join(str(p) for p in sorted(to_factors(num * den)))
+            fix = f"It needs {missing} as well: add it to primes."
+        else:
+            fix = f"{Fraction(num, den)} is left over."
+        raise ValueError(
+            f"{given} cannot be written in the primes {list(primes)}. {fix}"
+        )
+    return sp.Matrix(exponents)
 
 
 def ratio_from_monzo(monzo: Union[List[int], sp.Matrix], primes: List[int]) -> Fraction:
@@ -105,7 +145,8 @@ def basis_matrix(primes: List[int], generators: List[Union[int, float, Fraction,
     Parameters
     ----------
     primes : List[int]
-        Ordered list of prime numbers defining the prime basis.
+        Ordered list of prime numbers defining the prime basis. It must hold
+        every prime the generators are made of.
     generators : List[Fraction-like]
         List of generator ratios. Length must equal len(primes).
 
@@ -113,6 +154,11 @@ def basis_matrix(primes: List[int], generators: List[Union[int, float, Fraction,
     -------
     sympy.Matrix
         Square matrix where column i is the monzo of generator i.
+
+    Raises
+    ------
+    ValueError
+        If a generator needs a prime that is not in *primes*.
 
     Examples
     --------
@@ -123,8 +169,8 @@ def basis_matrix(primes: List[int], generators: List[Union[int, float, Fraction,
     [ 0,  0,  1],
     [ 0,  1, -1]])
     """
-    generators = [Fraction(g) for g in generators]
-    cols = [monzo_from_ratio(g, primes) for g in generators]
+    primes = validate_primes(primes)
+    cols = [_monzo(g, primes) for g in generators]
     return sp.Matrix.hstack(*cols)
 
 
@@ -187,7 +233,8 @@ def change_of_basis(
     Raises
     ------
     ValueError
-        If the generators do not form a unimodular basis.
+        If the generators do not form a unimodular basis, or need a prime
+        that is not in *primes*.
 
     Examples
     --------
@@ -198,8 +245,7 @@ def change_of_basis(
     True
     """
     primes = validate_primes(primes)
-    generators = [Fraction(g) for g in generators]
-    
+
     A = basis_matrix(primes, generators)
     det = int(A.det())
     
@@ -207,6 +253,38 @@ def change_of_basis(
         raise ValueError(f"generator set is not unimodular (det={det})")
     
     return A, A.inv()
+
+
+def _is_whole(v) -> bool:
+    """Whether a number is whole; sympy's ``Float(2.0) == 2`` can be False."""
+    return bool(sp.sympify(v - int(v)).is_zero)
+
+
+def _whole_coords(coords, name) -> List[int]:
+    """Coordinates as ints; ``int(1.7)`` is 1, another point."""
+    for given in coords:
+        if not _is_whole(given):
+            raise ValueError(
+                f"{name} must hold whole numbers; got {given!s}. Each one is "
+                f"an exponent, so a fraction is not a point of the lattice."
+            )
+    return [int(v) for v in coords]
+
+
+def _whole_product(matrix, coords, name, matrix_name) -> List[int]:
+    """``matrix * coords`` as ints, or a refusal that says which is at fault."""
+    coords = list(coords)
+    result = matrix * sp.Matrix(_whole_coords(coords, name))
+    if not all(_is_whole(v) for v in result):
+        entry = next(v for v in matrix if not _is_whole(v))
+        raise ValueError(
+            f"{name} {coords} has no whole-number coordinates here, because "
+            f"{matrix_name} holds {entry}, which is not a whole number. Take "
+            f"A and A_inv from change_of_basis: it accepts only generators "
+            f"that reach every ratio of the primes, and then both matrices "
+            f"hold whole numbers."
+        )
+    return [int(v) for v in result]
 
 
 def prime_to_generator_coords(
@@ -234,8 +312,9 @@ def prime_to_generator_coords(
     Raises
     ------
     ValueError
-        If the result contains non-integer values (shouldn't happen
-        for valid unimodular bases).
+        If a coordinate is not a whole number, or if the point has no
+        whole-number coordinates because ``A_inv`` holds fractions. The
+        ``A_inv`` of :func:`change_of_basis` never does.
 
     Examples
     --------
@@ -243,13 +322,7 @@ def prime_to_generator_coords(
     >>> prime_to_generator_coords([-2, 0, 1], A_inv)  # monzo of 5/4
     [0, 1, 0]
     """
-    x = sp.Matrix([int(v) for v in prime_coords])
-    y = A_inv * x
-    
-    if any(sp.denom(v) != 1 for v in y):
-        raise ValueError("non-integer result (unexpected for unimodular bases)")
-    
-    return [int(v) for v in y]
+    return _whole_product(A_inv, prime_coords, 'prime_coords', 'A_inv')
 
 
 def generator_to_prime_coords(
@@ -277,8 +350,9 @@ def generator_to_prime_coords(
     Raises
     ------
     ValueError
-        If the result contains non-integer values (shouldn't happen
-        for integer inputs).
+        If a coordinate is not a whole number, or if the result is not one
+        because ``A`` holds fractions. A matrix from :func:`basis_matrix` or
+        :func:`change_of_basis` never does.
 
     Examples
     --------
@@ -286,13 +360,7 @@ def generator_to_prime_coords(
     >>> generator_to_prime_coords([0, 1, 0], A)  # 5/4 in generator coords
     [-2, 0, 1]
     """
-    y = sp.Matrix([int(v) for v in gen_coords])
-    x = A * y
-    
-    if any(sp.denom(v) != 1 for v in x):
-        raise ValueError("non-integer result (unexpected)")
-    
-    return [int(v) for v in x]
+    return _whole_product(A, gen_coords, 'gen_coords', 'A')
 
 
 def ratio_from_prime_coords(
