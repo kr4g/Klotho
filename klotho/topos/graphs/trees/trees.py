@@ -336,13 +336,23 @@ class Tree(GraphCore):
         return depth
 
     def parent(self, node):
-        """Returns the parent of a node, or None if the node is the root."""
+        """Returns the parent of a node, or None if the node is the root.
+
+        Raises
+        ------
+        ValueError
+            If ``node`` is not in the tree. ``None`` means "the root" only;
+            an absent node is refused, as :meth:`ancestors` refuses it, rather
+            than reported as a root (TREE-10).
+        """
         cache = self._traversal_cache()
         key = ('t_parent', node)
         try:
             return cache[key]
         except KeyError:
             pass
+        if node not in self:
+            raise ValueError(f"Node {node} not found in tree")
         parents = list(self.predecessors(node))
         result = parents[0] if parents else None
         cache[key] = result
@@ -519,9 +529,17 @@ class Tree(GraphCore):
         return mapping
 
     def siblings(self, node):
-        """Returns the siblings of a node (nodes with the same parent)."""
+        """Returns the siblings of a node (nodes with the same parent).
+
+        The root has no siblings. Raises ``ValueError`` if ``node`` is not in
+        the tree (see :meth:`parent`).
+        """
         parent = self.parent(node)
-        return tuple(n for n in self.successors(parent) if n != node) if parent else tuple()
+        # TREE-7: the root's id is 0, so a truthiness test here took every
+        # child of the root for the root itself and gave it no siblings.
+        if parent is None:
+            return tuple()
+        return tuple(n for n in self.successors(parent) if n != node)
 
     def lowest_common_ancestor(self, node_a, node_b):
         """
@@ -1255,19 +1273,28 @@ class Tree(GraphCore):
         self._post_mutation(scope_node=None, op='prune_to_depth')
 
     def prune_leaves(self, n):
-        """Prune n levels from each branch, starting from the leaves."""
+        """Prune n levels from each branch, starting from the leaves.
+
+        The root is never removed: pruning stops once only the root is left,
+        so a root-only tree is unchanged.
+        """
         if n < 0:
             raise ValueError("n must be non-negative")
         if n == 0:
             return
 
         for _ in range(n):
+            # TREE-6 / AUD-157: checked BEFORE the round, not after it. On a
+            # root-only tree the root has out-degree 0 and is the round's
+            # whole leaf list, so a check after the removal loop came too late:
+            # the root was gone, `nodes` was empty, and `leaf_nodes` still
+            # reported it.
+            if self._rx.num_nodes() <= 1:
+                break
             leaf_indices = [idx for idx in self._rx.node_indices() if self._rx.out_degree(idx) == 0]
             for idx in leaf_indices:
                 node_obj = self._get_node_object(idx)
                 self._remove_node_raw(node_obj)
-            if self._rx.num_nodes() == 1:
-                break
 
         self._post_mutation(scope_node=None, op='prune_leaves')
 
