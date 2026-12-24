@@ -8,6 +8,8 @@ line from 0 to 1, so a note's value is its onset divided by four.
 """
 
 import copy
+import pickle
+import warnings
 from fractions import Fraction as F
 
 import pytest
@@ -265,9 +267,7 @@ def test_a_copy_goes_on_following(dup, control):
     assert _amps(uc) == [0, 0.25, 0.99, 0.75]                          # and the source is left alone
 
 
-@pytest.mark.parametrize('control', [False, pytest.param(True, marks=pytest.mark.xfail(
-    strict=True, reason='AF35-47: a copied control envelope carries no timing signature'))],
-    ids=['baked', 'control'])
+@both_modes
 def test_a_copy_follows_a_change_of_weight(control):
     uc, _ = _drawn(control)
     twin = uc.copy()
@@ -291,3 +291,228 @@ def test_silencing_everything_under_it_says_nothing_and_waking_it_restores_it(re
     uc.make_sounding(uc._rt.root)
     _scale(uc)
     assert _amps(uc) == pytest.approx([0, 1 / 2, 2 / 3, 5 / 6], abs=1e-6)
+
+
+@pytest.mark.parametrize('which', [0, 5])
+def test_silencing_the_first_or_last_note_does_not_bend_the_curve(which):
+    """Ruling R91: the range is fixed when the envelope is drawn."""
+    uc, _ = _drawn(False, (1,) * 6)
+    before = _amps(uc)
+    uc.make_rest(uc._rt.leaf_nodes[which])
+    kept = [i for i in range(6) if i != which]
+    assert [_amps(uc)[i] for i in kept] == [before[i] for i in kept]
+    uc.make_sounding(uc._rt.leaf_nodes[which])
+    assert _amps(uc) == before
+
+
+def test_silencing_does_not_bend_it_at_the_next_edit_either():
+    uc, _ = _drawn(False)
+    uc.make_rest(uc._rt.leaf_nodes[0])
+    uc.subdivide(uc._rt.leaf_nodes[3], (1, 1))
+    assert _amps(uc)[1:] == [0.25, 0.5, 0.75, 0.875]
+
+
+def test_clearing_one_note_leaves_the_curve_on_the_others():
+    uc, _ = _drawn(False, pfields={'amp': 0.1})
+    uc.clear_parameters(uc._rt.leaf_nodes[0])
+    assert _amps(uc) == [0.1, 0.25, 0.5, 0.75]
+    uc._rt.insert_child(uc._rt.root, 2, proportion=1)          # a new note elsewhere is under it
+    assert _amps(uc) == pytest.approx([0.1, 0.2, 0.4, 0.6, 0.8], abs=1e-6)
+
+
+@pytest.mark.parametrize('prune', [lambda uc, n: uc.prune(n), lambda uc, n: uc._rt.prune(n)],
+                         ids=['unit', 'tree'])
+def test_a_silenced_envelope_survives_an_edit_elsewhere(prune):
+    uc = _bar(((2, (1, 1)), 1, 1))
+    group = uc._rt.successors(uc._rt.root)[0]
+    uc.apply_envelope(LINE, 'amp', node=group)
+    uc.make_rest(group)
+    prune(uc, uc._rt.leaf_nodes[3])
+    uc.make_sounding(group)
+    assert _amps(uc) == [0, 0.5, None]
+    uc._rt.set_node_data(uc._rt.leaf_nodes[0], proportion=3)
+    assert _amps(uc) == [0, 0.75, None]
+
+
+def test_a_note_that_was_silent_when_it_was_drawn_joins_when_it_sounds():
+    uc, _ = _drawn(False, (1, 1, -1, 1))
+    assert _amps(uc)[2] is None
+    uc.make_sounding(uc._rt.leaf_nodes[2])
+    assert _amps(uc) == [0, 0.25, 0.5, 0.75]
+
+
+# --- who wrote it last, through a row of edits --------------------------------------------
+
+def _split_and_add(uc, note, S=(1, 1)):
+    uc.subdivide(note, S)
+    uc._rt.insert_child(note, 1, proportion=1)
+
+
+@both_modes
+def test_a_value_on_a_group_holds_for_notes_added_there_later(control):
+    uc, _ = _drawn(control, ((2, (1, 1)), 1, 1))
+    group = uc._rt.successors(uc._rt.root)[0]
+    uc.set_pfields(group, amp=0.3)
+    _split_and_add(uc, uc._rt.leaf_nodes[0])
+    uc._rt.insert_child(group, 1, proportion=1)
+    assert _amps(uc) == [0.3] * 5 + [0.5, 0.75]
+
+
+@both_modes
+def test_a_value_on_a_group_outlives_the_notes_it_had(control):
+    uc, _ = _drawn(control, ((2, (1, 1)), 1, 1))
+    group = uc._rt.successors(uc._rt.root)[0]
+    old = uc._rt.leaf_nodes[:2]
+    uc.set_pfields(group, amp=0.3)
+    uc._rt.add_child(group, proportion=1)
+    for n in old:
+        uc.prune(n)
+    assert _amps(uc) == [0.3, 0.5, 0.75]
+
+
+@pytest.mark.parametrize('S', [(1, 1), (1, -1, 1)], ids=['notes', 'with a rest'])
+@pytest.mark.parametrize('kw', [{}, {'pfields': {'amp': 0.1}}], ids=['no default', 'default'])
+@both_modes
+def test_a_new_note_takes_the_curve_whatever_happened_before(control, kw, S):
+    uc, _ = _drawn(control, **kw)
+    uc._rt.subdivide(uc._rt.leaf_nodes[0], S)
+    uc._rt.insert_child(uc._rt.root, 2, proportion=1)          # third of five beats
+    assert _amps(uc)[-3:] == pytest.approx([0.4, 0.6, 0.8], abs=1e-6)
+
+
+@both_modes
+def test_a_group_moved_in_keeps_its_own_value(control):
+    uc = _bar((1, 1, 1, (1, (1, 1))), pfields={'amp': 0.1})
+    a, b, c, d = uc._rt.successors(uc._rt.root)
+    uc.set_pfields(d, amp=0.7)
+    uc.apply_envelope(LINE, 'amp', node=a, control=control)
+    uc._rt.move_subtree(d, a)
+    assert _amps(uc) == [0.7, 0.7, 0.1, 0.1]
+
+
+@both_modes
+def test_a_covered_note_moved_into_another_goes_on_following(control):
+    uc, _ = _drawn(control)
+    a, b, c, d = uc._rt.leaf_nodes
+    uc._rt.move_subtree(c, b)
+    uc._rt.set_node_data(a, proportion=5)
+    assert _amps(uc) == pytest.approx([0, 5 / 7, 6 / 7], abs=1e-6)
+
+
+def test_a_figure_that_brings_an_envelope_of_its_own_brings_only_numbers():
+    donor, _ = _drawn(False, (1, 1), Envelope([5, 7], times=[1]))
+    uc, handle = _drawn(False, pfields={'amp': 0.1})
+    uc.graft_subtree(uc._rt.leaf_nodes[1], donor._rt)
+    assert _amps(uc)[:3] == [0, 5, 6]
+    uc.remove_envelope(handle)
+    assert _amps(uc) == [0.1, 5, 6, 0.1, 0.1]
+
+
+@both_modes
+def test_passing_on_the_value_a_note_has_makes_it_the_callers(control):
+    uc, _ = _drawn(control)
+    n = uc._rt.leaf_nodes[2]
+    uc.set_pfields(n, amp=uc.get_pfield(n, 'amp'))
+    _scale(uc)
+    assert _amps(uc) == pytest.approx([0, 1 / 2, 0.5, 5 / 6], abs=1e-6)
+
+
+@pytest.mark.parametrize('edit', EDITS, ids=list(EDITS))
+@both_modes
+def test_removing_it_after_an_edit_leaves_nothing_behind(edit, control):
+    uc, handle = _drawn(control, pfields={'amp': 0.1})
+    EDITS[edit][0](uc)
+    uc.remove_envelope(handle)
+    assert set(_amps(uc)) == {0.1}
+    assert all(uc._rt[n].get('amp') is None for n in uc._rt.nodes if n != uc._rt.root)
+
+
+@both_modes
+def test_removing_one_does_not_wake_the_one_under_it(control):
+    uc, _ = _drawn(False, pfields={'amp': 0.1})
+    uc.make_rest(uc._rt.leaf_nodes[3])
+    second = uc.apply_envelope(LINE, 'amp', node=uc._rt.leaf_nodes[:3], control=control)
+    uc.remove_envelope(second)
+    _scale(uc)
+    assert _amps(uc)[:3] == [0.1] * 3
+
+
+def test_drawing_again_and_again_keeps_one_envelope():
+    uc = _bar()
+    handles = [uc.apply_envelope(LINE, 'amp', node=uc._rt.root) for _ in range(5)]
+    assert len(uc._baked_envelopes) == 1
+    for h in handles[:4]:
+        uc.remove_envelope(h)
+        assert _amps(uc) == [0, 0.25, 0.5, 0.75]
+
+
+def test_an_edit_does_not_warn_in_the_name_of_apply_envelope():
+    uc = _bar()
+    uc.apply_envelope(LINE, 'amp', node=uc._rt.leaf_nodes[:2], endpoint=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        uc.prune(uc._rt.leaf_nodes[1])
+
+
+# --- saved, copied and taken apart --------------------------------------------------------
+
+@both_modes
+def test_a_saved_unit_goes_on_following(control):
+    uc, handle = _drawn(control)
+    uc.set_pfields(uc._rt.leaf_nodes[2], amp=0.99)
+    back = pickle.loads(pickle.dumps(uc))
+    _split_first(back)
+    assert _amps(back) == [0, 0.125, 0.25, 0.99, 0.75]
+    back.remove_envelope(handle)
+    assert _amps(back) == [None, None, None, 0.99, None]
+
+
+def test_a_unit_saved_by_an_older_version_loads_and_follows():
+    uc, handle = _drawn(True)
+    state = dict(uc.__dict__)
+    for name in ('_baked_envelopes', '_envelope_records', '_overdrawn_envelopes'):
+        del state[name]
+    for n in uc._rt.leaf_nodes:
+        uc._rt._rx[n]['amp'] = float(uc._rt._rx[n]['amp'])
+    old = UC.__new__(UC)
+    old.__setstate__(state)
+    _split_first(old)
+    assert _amps(old) == [0, 0.125, 0.25, 0.5, 0.75]
+    old.apply_envelope(LINE, 'amp', node=old._rt.root)
+
+
+REBUILDS = {'times one': COPIES['times one'], 'twice as long': COPIES['twice as long'],
+            'from_subtree': COPIES['from_subtree'], 'rebuilt': lambda uc: uc._copy_rebuild()}
+
+
+@pytest.mark.parametrize('dup', REBUILDS, ids=list(REBUILDS))
+@both_modes
+def test_a_copy_that_numbers_its_notes_anew_goes_on_following(dup, control):
+    """AUD-46: after edits the copy's node ids are not the source's."""
+    uc, _ = _drawn(control)
+    uc._rt.insert_child(uc._rt.root, 0, proportion=1)
+    uc.prune(uc._rt.leaf_nodes[1])
+    uc.set_pfields(uc._rt.leaf_nodes[2], amp=0.99)
+    twin = REBUILDS[dup](uc)
+    _scale(twin)
+    assert _amps(twin) == pytest.approx([0, 1 / 2, 0.99, 5 / 6], abs=1e-6)
+
+
+@both_modes
+def test_a_part_follows_its_own_envelope(control):
+    uc = _bar(((2, (1, 1)), (2, (1, 1))))
+    group = uc._rt.successors(uc._rt.root)[1]
+    uc.apply_envelope(LINE, 'amp', node=group, control=control)
+    part = uc.from_subtree(group)
+    part._rt.scale(0, 3)
+    assert _amps(part) == [0, 0.75]
+
+
+@both_modes
+def test_a_part_given_a_new_rhythm_keeps_a_later_hand_value(control):
+    from klotho.chronos.temporal_units.algorithms import decompose
+    uc, _ = _drawn(control, (1,), Envelope([0.2, 0.8], times=[1]))
+    uc.set_pfields(uc._rt.leaf_nodes[0], amp=0.9)
+    part = list(decompose(uc, prolatio=(1, 1, 1, 1)))[0]
+    _scale(part)
+    assert _amps(part) == [0.9] * 4

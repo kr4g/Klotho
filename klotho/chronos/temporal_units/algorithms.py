@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 
 
 def _reanchor_contained_envelopes(original_uc, sub_uc, group):
-    """Carry every envelope living inside one tie group into the unit that
-    group became.
+    """Carry every control envelope living inside one tie group into the unit
+    that group became.
 
     The explicit-prolatio arm hand-builds each unit instead of extracting
     a subtree, so it has to redo by hand what ``from_subtree`` does. An
@@ -36,17 +36,35 @@ def _reanchor_contained_envelopes(original_uc, sub_uc, group):
     spreads it over the re-prolated leaves, the same cascade the head's
     pfields get. An envelope crossing several groups has no single home
     and is dropped -- the documented loss for spanning overlays.
+
+    An envelope written into the notes (``control=False``) is not carried:
+    its value came over as a number with the head's other pfields, and the
+    notes it was drawn on are not here.
     """
+    from klotho.thetos.parameters.parameter_tree import EnvelopeValue
     group_leaves = set(group)
-    for store, _, desc in original_uc._envelopes():
+    for env_id, desc in original_uc._control_envelopes.items():
         env_leaves = set(original_uc._resolve_control_envelope_leaves(desc))
         if not env_leaves or not env_leaves.issubset(group_leaves):
             continue
         new_env_id = sub_uc._next_envelope_id
         sub_uc._next_envelope_id += 1
-        target = (sub_uc._baked_envelopes if store is original_uc._baked_envelopes
-                  else sub_uc._control_envelopes)
-        target[new_env_id] = {
+        sub_uc._envelope_records[new_env_id] = sub_uc._new_envelope_record(
+            desc["pfields"], sub_uc._rt.leaf_nodes)
+        # The head's value is on the new root. Where the envelope wrote it, it
+        # is the envelope's on the new notes too; a value written over the
+        # envelope since is the new root's own.
+        head = original_uc._rt._rx[group[0]]
+        for pfield in desc["pfields"]:
+            for leaf in sub_uc._rt.leaf_nodes:
+                if original_uc._wrote(env_id, head.get(pfield)):
+                    sub_uc._rt._rx[leaf][pfield] = EnvelopeValue(
+                        head[pfield], new_env_id)
+                else:
+                    sub_uc._envelope_records[new_env_id]['yields'].update(
+                        ((sub_uc._rt.root, pfield), (leaf, pfield)))
+        sub_uc._rt._param_layer._effective_cache = None
+        sub_uc._control_envelopes[new_env_id] = {
             "envelope": desc["envelope"],
             "pfields": list(desc["pfields"]),
             "endpoint": desc["endpoint"],
