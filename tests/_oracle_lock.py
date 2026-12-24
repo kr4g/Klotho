@@ -57,10 +57,15 @@ REFUSED: {target} must be captured from a REFERENCE build, not this tree.
 ``klotho`` imported from {found}, which is inside the repository under test.
 A baseline captured from the code it is supposed to check is not a baseline.
 
-Capture it from a worktree checked out to the published release:
+Capture it from a worktree checked out to the published release. The worktree
+must lie OUTSIDE this repository, and the command must run from inside it:
 
-    git worktree add .worktree-remote origin/main
-    PYTHONPATH=.worktree-remote {cmd}
+    cd {repo}
+    git worktree add ../klotho-remote origin/main
+    cd ../klotho-remote
+    {env}=1 PYTHONPATH=. {cmd}
+
+If the script prints the baseline, send its output to the file under {repo}.
 """
 
 
@@ -96,4 +101,11 @@ def require_regen_authorization(target, *, must_import_remote=False):
             return
         found = Path(klotho.__file__).resolve()
         if REPO in found.parents:
-            raise SystemExit(_NOT_REMOTE.format(target=target, found=found, cmd=cmd))
+            # The command is run from another directory, so the script needs
+            # its full path.
+            argv = [Path(sys.executable).name]
+            if sys.argv:
+                argv += [str(Path(sys.argv[0]).resolve()), *sys.argv[1:]]
+            raise SystemExit(_NOT_REMOTE.format(
+                target=target, found=found, repo=REPO, env=ENV,
+                cmd=' '.join(argv)))

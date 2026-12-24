@@ -12,8 +12,9 @@ the resulting local files.
 """
 
 import shutil
-import zipfile
 import tarfile
+import tempfile
+import zipfile
 from pathlib import Path
 from urllib.request import urlopen, Request
 
@@ -58,8 +59,8 @@ def fetch_samples(url, dest='samples', *, unzip=True, overwrite=False):
         to the working directory — ``/content`` on Colab).
     unzip : bool, optional
         Unpack ``.zip``/``.tar*`` archives into *dest* (default True).
-        The archive itself is kept next to *dest* so re-runs skip the
-        download.
+        The archive itself is kept next to *dest*. With ``False`` the
+        archive is one more file, and lands in *dest* like any other.
     overwrite : bool, optional
         Re-download and re-unpack even when *dest* is populated.
 
@@ -79,7 +80,12 @@ def fetch_samples(url, dest='samples', *, unzip=True, overwrite=False):
 
     filename = Path(url.split('?')[0].rstrip('/')).name or 'download'
     is_drive = _is_google_drive_url(url)
-    target = dest.parent / filename if _looks_like_archive(filename) else dest / filename
+
+    def _home(name):
+        # Only an archive that is about to be unpacked stays outside dest.
+        # Everything else lands in dest, where the caller looks for it and
+        # where the check above finds it on the next run.
+        return (dest.parent if unzip and _looks_like_archive(name) else dest) / name
 
     if is_drive:
         try:
@@ -90,18 +96,21 @@ def fetch_samples(url, dest='samples', *, unzip=True, overwrite=False):
                 "%pip install gdown  — or host the file as a direct "
                 "HTTPS URL (GitHub release, Hugging Face, ...) instead."
             ) from None
-        # Drive URLs rarely expose a filename; let gdown name it, into
-        # the parent so an archive doesn't end up inside dest.
-        out = gdown.download(url=url, output=str(dest.parent) + '/',
-                             quiet=False, fuzzy=True)
-        if out is None:
-            raise RuntimeError(
-                f"gdown could not download {url!r}. Check that the link "
-                f"is shared as 'Anyone with the link'."
-            )
-        target = Path(out)
+        # Drive URLs rarely expose a filename, so the file's place is known
+        # only once gdown has named it: into a folder of its own first, so a
+        # file of the same name beside dest is not overwritten on the way.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            out = gdown.download(url=url, output=tmp + '/',
+                                 quiet=False, fuzzy=True)
+            if out is None:
+                raise RuntimeError(
+                    f"gdown could not download {url!r}. Check that the link "
+                    f"is shared as 'Anyone with the link'."
+                )
+            target = _home(Path(out).name)
+            Path(out).replace(target)
     else:
-        _download_http(url, target)
+        target = _download_http(url, _home(filename))
 
     if unzip and _looks_like_archive(target):
         if str(target).lower().endswith('.zip'):

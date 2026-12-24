@@ -54,6 +54,7 @@ the real signal under false positives until someone deletes the check.
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -407,3 +408,65 @@ def test_the_lock_actually_refuses_when_unauthorized():
             lock.require_regen_authorization('tests/fixtures/whatever.json')
     with mock.patch.dict(os.environ, {**env, 'KLOTHO_ALLOW_REGEN': '1'}, clear=True):
         lock.require_regen_authorization('tests/fixtures/whatever.json')  # must not raise
+
+
+def test_the_remedy_the_lock_prints_is_one_it_accepts(tmp_path):
+    """Following the refusal word for word must end in an accepted run.
+
+    It used to put the reference worktree inside the repository, which is the
+    very thing the refusal is about, so the reader was refused again. The
+    refusal is taken from a repository in miniature and its commands are run as
+    printed; only ``git worktree add`` is replaced by what it would make.
+    """
+    repo = tmp_path / 'repo'
+    (repo / 'tests').mkdir(parents=True)
+    (repo / 'scripts').mkdir()
+    (repo / 'klotho').mkdir()
+    (repo / 'klotho' / '__init__.py').write_text('')
+    (repo / 'tests' / '_oracle_lock.py').write_text(
+        (REPO / 'tests' / '_oracle_lock.py').read_text(encoding='utf-8'),
+        encoding='utf-8')
+    # The import order of scripts/capture_expected_*.py.
+    script = repo / 'scripts' / 'capture.py'
+    script.write_text(
+        'import sys\n'
+        'sys.path.insert(0, ".")\n'
+        'import klotho\n'
+        f'sys.path.insert(0, {str(repo / "tests")!r})\n'
+        'from _oracle_lock import require_regen_authorization\n'
+        'require_regen_authorization("tests/x.json", must_import_remote=True)\n'
+        'print("ACCEPTED", klotho.__file__)\n')
+
+    bindir = str(Path(sys.executable).parent)
+    env = {'PATH': bindir + os.pathsep + os.environ['PATH']}
+
+    def run(command, cwd, **extra):
+        return subprocess.run(command, shell=True, cwd=cwd, text=True,
+                              capture_output=True, env={**env, **extra})
+
+    python = Path(sys.executable).name
+    first = run(f'{python} scripts/capture.py --all', repo,
+                KLOTHO_ALLOW_REGEN='1')
+    assert first.returncode != 0 and 'REFUSED' in first.stderr
+
+    commands = re.findall(r'^    (\S.*)$', first.stderr, flags=re.M)
+    made = [c for c in commands if c.startswith('git worktree add ')]
+    assert len(made) == 1, first.stderr
+    where = made[0].split()[3]
+    commands[commands.index(made[0])] = (
+        f'mkdir -p {where}/klotho && touch {where}/klotho/__init__.py')
+
+    # From anywhere: the reader may not be standing in the repository root.
+    second = run(' && '.join(commands), tmp_path)
+    assert second.returncode == 0, second.stderr
+    assert 'ACCEPTED' in second.stdout
+    assert str(repo) not in second.stdout
+
+
+@pytest.mark.parametrize('name', [
+    'scripts/README.md', 'scripts/capture_expected_trees.py',
+    'scripts/capture_expected_uc_pt.py'])
+def test_the_written_instructions_put_the_worktree_outside(name):
+    text = (REPO / name).read_text(encoding='utf-8')
+    where = re.findall(r'git worktree add (\S+)', text)
+    assert where == ['../klotho-remote']
