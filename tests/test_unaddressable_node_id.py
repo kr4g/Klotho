@@ -167,12 +167,18 @@ class TestSubscriptAndTraversalMatchTheControl:
 
     @pytest.mark.parametrize('bad', UNADDRESSABLE)
     @pytest.mark.parametrize('reader', [
-        'parent', 'successors', 'predecessors', 'neighbors',
+        'successors', 'predecessors', 'neighbors',
         'out_degree', 'in_degree',
     ])
     def test_reader_matches_the_control(self, reader, bad):
         rt = _rt()
         assert getattr(rt, reader)(bad) == getattr(rt, reader)(ABSENT)
+
+    @pytest.mark.parametrize('bad', [ABSENT, *UNADDRESSABLE])
+    def test_parent_refuses_an_absent_node(self, bad):
+        """``None`` is the answer for the root, so it cannot also mean "no such node"."""
+        with pytest.raises(ValueError, match='not found in tree'):
+            _rt().parent(bad)
 
 
 class TestNonIntegersStillRaiseTypeError:
