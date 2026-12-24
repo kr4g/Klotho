@@ -145,28 +145,21 @@ class TestAbsoluteTimes:
                             sort_rows=False, axis=0)
         assert max(blk.events['end']) == pytest.approx(blk.end)
 
-    def test_offset_blind_uts_onsets_do_not_corrupt_the_table(self):
-        # TemporalUnitSequence.onsets IGNORES the sequence's own _offset
-        # (a real, unfiled defect). This is the exact shape that exposes
-        # it: a shifted UTS row whose onsets read (0, ...) while its member
-        # units correctly report the shifted times. The block table must
-        # follow the units, not UTS.onsets.
+    def test_a_shifted_sequence_row_and_the_table_agree(self):
+        # BT-6: UTS.onsets used to ignore the sequence's own offset, so on a
+        # right-aligned row it read (0, ...) while the member units and this
+        # table read the placed times. Three spellings, one answer.
         uts = TemporalUnitSequence([_u('1/4', (1, 1)), _u('1/4', (1, 1))])
         blk = TemporalBlock([_u('4/4', (1, 1)), uts], sort_rows=False, axis=1)
         placed = blk.rows[1]
         assert placed.start > 0                      # it really is shifted
-        assert placed.onsets[0] == 0                 # and UTS.onsets is blind
         got = blk.events[blk.events['row'] == 1]['start'].tolist()
         assert min(got) == pytest.approx(placed.start)
-        # each member unit contributes events beginning at its own absolute
-        # start -- which is UTS.onsets shifted by the row's own offset.
         member_starts = [m.start for m in placed.seq]
-        assert member_starts == pytest.approx(
-            [placed.start + o for o in placed.onsets])
+        assert member_starts == pytest.approx(list(placed.onsets))
+        assert placed.onsets[0] == pytest.approx(placed.start)
         for ms in member_starts:
             assert any(g == pytest.approx(ms) for g in got)
-        # the blind reading would have placed the row's first event at 0.
-        assert placed.onsets[0] not in got
 
 
 class TestTiesAndRests:
