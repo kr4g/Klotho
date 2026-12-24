@@ -456,3 +456,37 @@ class TestTheFlatAndWrappedTreesAgree:
             return len(grown & members), len(grown)
 
         assert joined(flat, flat_target) == joined(wrapped, wrapped_target)
+
+
+@pytest.mark.parametrize('door', [lambda uc: uc, lambda uc: uc._rt], ids=['unit', 'tree'])
+def test_a_note_silenced_and_brought_back_is_under_its_envelope_again(door):
+    uc = UC(tempus='4/4', prolatio=((1, (1, 1, 1)), 1, 1), beat='1/4', bpm=60)
+    a, b, c, d, e = uc._rt.leaf_nodes
+    uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[a, b, c, d], control=True)
+    door(uc).make_rest(b)
+    assert uc.resolved_control_envelopes()[0]['target_nodes'] == [a, c, d]
+    door(uc).make_sounding(b)
+    assert uc.resolved_control_envelopes()[0]['target_nodes'] == [a, b, c, d]
+
+
+def test_a_rest_put_between_a_slurred_note_and_its_tie_keeps_the_tail_slurred():
+    """The first note is gone, so node ids shift under the edit: the tail must
+    still be known as the slurred note's own."""
+    uc = UC(tempus='6/4', prolatio=(1, 1, 1.0, 1, 1), beat='1/4', bpm=60)
+    x, b, tail, c, d = uc._rt.leaf_nodes
+    uc.remove_subtree(x)
+    uc.apply_slur(uc._rt.leaf_nodes)
+    uc._rt.insert_child(uc._rt.root, 1, proportion=-1)
+    assert _members(uc) == {0: uc._rt.leaf_nodes[2:]}
+
+
+def test_a_rest_before_a_note_left_out_does_not_bring_it_in():
+    uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60, pfields={'amp': 0.1})
+    a, b, c, z = uc._rt.leaf_nodes
+    uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[a, b, c], control=True)
+    new = uc._rt.insert_child(uc._rt.root, 1, proportion=1)
+    uc.set_mfields(new, name='left out')
+    uc._rt.remove_subtree(uc._rt.leaf_nodes[-1])
+    uc._rt.insert_child(uc._rt.root, 1, proportion=-1)
+    (amp,) = [e.pfields['amp'] for e in uc if e.mfields.get('name') == 'left out']
+    assert amp == 0.1

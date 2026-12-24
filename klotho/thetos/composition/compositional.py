@@ -4387,8 +4387,14 @@ class CompositionalUnit(TemporalUnit):
     _surface_before = (frozenset(), {})
 
     def _read_surface(self):
-        """The leaves, and the head of every tie continuation among them."""
-        return (set(self._rt.leaf_nodes),
+        """The sounding leaves, and the head of every tie continuation.
+
+        A rest does not count: a note silenced under an overlay and sounded
+        again is new to it, and joins as a new note there would.
+        """
+        rx = self._rt._rx
+        return ({n for n in self._rt.leaf_nodes
+                 if rx.get_node_data(n).get('proportion', 1) >= 0},
                 {tail: group[0] for group in self._rt.tie_groups
                  for tail in group[1:]})
 
@@ -4503,7 +4509,8 @@ class CompositionalUnit(TemporalUnit):
             kept = self._absorb_leaves_grown_inside(
                 [n for n in kept if n in leaf_index], leaf_index,
                 eligible=self._growth_eligible(
-                    self._slur_specs[slur_id]['leaf_nodes']))
+                    mapping[n] for n in self._slur_specs[slur_id]['leaf_nodes']
+                    if n in mapping))
             # Tie groups are atomic for slur membership (07_TIES_CHARTER
             # sect 8): a continuation is part of the head's sound and can
             # never be a member. ``apply_slur`` snaps; this heal never did,
@@ -4571,8 +4578,9 @@ class CompositionalUnit(TemporalUnit):
         """The notes an edit may hand an overlay as growth.
 
         The notes it placed: those ``move_subtree`` says it carried, or, for
-        every other edit, the ones that were not on the surface before it; the notes the overlay held before it (``authored``,
-        its pre-edit members), and the tie tails of those as the surface
+        every other edit, the ones that were not sounding before it. The
+        notes the overlay held before it (``authored``, its pre-edit members,
+        by the ids they have now), and the tie tails of those as the surface
         stood before the edit: "already under this overlay" is the half a
         set of placed leaves cannot say.
 
@@ -4964,7 +4972,8 @@ class CompositionalUnit(TemporalUnit):
             # ``apply_envelope`` returned naming the whole gesture.
             moved = self._absorb_leaves_grown_inside(
                 moved, leaf_index,
-                eligible=self._growth_eligible(desc["leaf_subset"]))
+                eligible=self._growth_eligible(
+                    mapping[n] for n in desc["leaf_subset"] if n in mapping))
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
             moved.sort(key=leaf_index.__getitem__)
