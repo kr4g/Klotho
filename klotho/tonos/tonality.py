@@ -578,14 +578,34 @@ def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
     return out
 
 
+def _tritone_substitute(symbol):
+    """The tritone substitute of an approach chord, or None if it is not a
+    dominant: an unaltered upper-case V, with no suffix or one that starts
+    with a figure (``V``, ``V7``, ``V9``, but not ``Vmaj7`` or ``v7``).
+
+    An applied dominant keeps its slash part: ``V7/V`` gives ``bII7/V``.
+    """
+    head, slash, rest = symbol.partition('/')
+    try:
+        accidental, case, degree, suffix = parse_roman(head)
+    except ValueError:
+        return None
+    if accidental or case != 'U' or degree != 4:
+        return None
+    if suffix and not suffix[0].isdigit():
+        return None
+    return 'bII7' + slash + rest
+
+
 def approach(symbols, probability, with_=('ii7', 'V7'), tritone=0.0, rng=None):
     """
     Precede symbols with their approach chords (the ii–V machine).
 
     Each symbol is preceded, with the given probability, by the chords in
     *with_* applied to it (``ii7/X V7/X X``). When the last approach
-    chord is a dominant, *tritone* is the chance it is swapped for its
-    tritone substitute ``bII7/X``.
+    chord is a dominant (``V``, ``V7``, ``V9``, ...), *tritone* is the chance
+    it is swapped for its tritone substitute ``bII7/X``. Any other last chord
+    is kept, and draws no randomness.
 
     Parameters
     ----------
@@ -593,21 +613,25 @@ def approach(symbols, probability, with_=('ii7', 'V7'), tritone=0.0, rng=None):
         The progression, as roman-numeral symbols.
     probability : float
         Per-symbol chance of being approached.
-    with_ : tuple of str, optional
-        The approach chords, nearest last. Default ``('ii7', 'V7')``.
+    with_ : str or tuple of str, optional
+        The approach chords, nearest last. Default ``('ii7', 'V7')``. A bare
+        string is one chord.
     tritone : float, optional
         Chance of tritone-substituting the final approach chord.
     rng : random.Random or int, optional
         Source of randomness (or a seed).
     """
     rng = _coerce_rng(rng)
+    if isinstance(with_, str):
+        with_ = (with_,)
+    substitute = _tritone_substitute(with_[-1]) if with_ else None
     out = []
     for symbol in symbols:
         if rng.random() < probability:
             target = plain(symbol)
             chain = [f"{a}/{target}" for a in with_]
-            if chain and tritone > 0 and rng.random() < tritone:
-                chain[-1] = f"bII7/{target}"
+            if substitute and tritone > 0 and rng.random() < tritone:
+                chain[-1] = f"{substitute}/{target}"
             out.extend(chain)
         out.append(symbol)
     return out

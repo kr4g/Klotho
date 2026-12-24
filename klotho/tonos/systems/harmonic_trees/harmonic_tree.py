@@ -3,7 +3,10 @@ from klotho.topos.graphs.trees import TreeLayer
 from .algorithms import *
 from klotho.tonos.utils.interval_normalization import reduce_interval
 from typing import Tuple, Union
+from decimal import Decimal
 from fractions import Fraction
+import math
+import numbers
 
 
 def _odd_prime_generator():
@@ -15,6 +18,35 @@ def _odd_prime_generator():
             primes.append(n)
             yield n
         n += 2
+
+
+def _check_factor(factor, equave):
+    """Refuse a factor that no harmonic can be computed from.
+
+    A factor is a finite number other than 0. With an *equave* it is also
+    positive, because the reduced ratio of a negative number does not exist.
+    """
+    if (not isinstance(factor, (numbers.Real, Decimal))
+            or isinstance(factor, bool)):
+        raise TypeError(
+            f"HarmonicTree cannot use factor {factor!r}: a factor is a number, "
+            f"such as 3, Fraction(1, 2) or 2.76."
+        )
+    if factor == 0 or not math.isfinite(factor):
+        raise ValueError(
+            f"HarmonicTree cannot use factor {factor!r}: a factor multiplies "
+            f"every harmonic below it, so it must be finite and not 0."
+        )
+    if equave is not None and factor < 0:
+        size = abs(factor)
+        undertone = (f"Fraction({size.denominator}, {size.numerator})"
+                     if isinstance(size, numbers.Rational) else f"{1 / size!r}")
+        raise ValueError(
+            f"HarmonicTree cannot use factor {factor!r} with "
+            f"equave={equave}: a negative harmonic has no ratio inside the "
+            f"equave. For the undertone below the fundamental write "
+            f"{undertone}."
+        )
 
 
 class HarmonicLayer(TreeLayer):
@@ -35,13 +67,18 @@ class HarmonicLayer(TreeLayer):
         return normalized
 
     def validate_attrs(self, tree, node, attrs, op):
-        """Reject writes to any key other than ``factor`` (derived keys are read-only)."""
+        """Reject any key other than ``factor`` (derived keys are read-only),
+        a node left without a factor, and a factor that is not usable."""
         mutable_keys = {'factor'}
         illegal = [k for k in attrs if k not in mutable_keys]
         if illegal:
             raise ValueError(f"Illegal HarmonicTree node attribute update: {illegal}")
         if 'multiple' in attrs or 'harmonic' in attrs or 'ratio' in attrs:
             raise ValueError("multiple, harmonic, and ratio are derived and cannot be set directly")
+        if 'factor' in attrs:
+            _check_factor(attrs['factor'], tree.equave)
+        elif op in ('add_child', 'replace_node'):
+            raise ValueError(f"HarmonicTree {op} needs a factor, e.g. factor=3")
 
     def data_scope(self, tree, node, changed_keys, op):
         """Return the recompute scope for a factor change: the changed node itself."""
@@ -67,16 +104,33 @@ class HarmonicTree(Tree):
 
     Parameters
     ----------
-    root : int, optional
+    root : int, float, or Fraction, optional
         The factor of the root node (typically the fundamental partial
         number). Default is 1.
-    children : tuple of int, optional
+    children : tuple of int, float, or Fraction, optional
         Child factors that define the branching structure. Default is ``(1,)``.
+        Whole numbers are harmonics; a ``Fraction`` such as ``1/2`` is an
+        undertone and a float an inharmonic partial.
     equave : Fraction, int, float, str, or None, optional
         Interval of equivalence for ratio reduction. ``None`` disables
         reduction.
     span : int, optional
         Number of equaves for the reduction window. Default is 1.
+
+    Raises
+    ------
+    TypeError
+        If a factor is not a number.
+    ValueError
+        If a factor is 0, infinite or NaN, or is negative while *equave* is
+        given.
+
+    Notes
+    -----
+    What a negative factor means is not settled. Without an equave it is
+    accepted: ``harmonic`` keeps the sign, ``multiple`` reads it as the
+    undertone ``1/n``, and playback refuses it. Write an undertone as a
+    ``Fraction``.
     """
 
     _node_value_attr = 'factor'
@@ -91,6 +145,8 @@ class HarmonicTree(Tree):
         
         self._meta['equave'] = Fraction(equave) if equave is not None else None
         self._meta['span']   = span
+        for node in self.nodes:
+            _check_factor(self[node]['factor'], self.equave)
         
         self._evaluate()
         self._group_dirty = False
@@ -127,10 +183,15 @@ class HarmonicTree(Tree):
         def process_subtree(node, inherited_harmonic):
             value = self[node]['factor']
             harmonic = value * inherited_harmonic
-            self._rx[node]['multiple'] = value if value > 0 else Fraction(1, abs(value))
+            if value > 0:
+                self._rx[node]['multiple'] = value
+            elif isinstance(value, numbers.Rational):
+                self._rx[node]['multiple'] = Fraction(1, abs(value))
+            else:
+                self._rx[node]['multiple'] = 1 / abs(value)
             self._rx[node]['harmonic'] = harmonic
             if self.equave is not None:
-                self._rx[node]['ratio'] = reduce_interval(Fraction(harmonic), self.equave, self.span)
+                self._rx[node]['ratio'] = reduce_interval(harmonic, self.equave, self.span)
             else:
                 self._rx[node]['ratio'] = harmonic
             for child in self.successors(node):
@@ -182,7 +243,39 @@ class HarmonicTree(Tree):
         (see :meth:`_allocate_donor_ids`), and no node that was already in the
         tree moves or changes id.
         """
+        if isinstance(subtree, Tree):
+            self._check_donor(subtree, subtree.nodes)
         return super().add_subtree(parent, subtree)
+
+    def graft_subtree(self, target_node, subtree, mode='replace'):
+        """Graft a tree at a leaf, as
+        :meth:`Tree.graft_subtree <klotho.topos.graphs.trees.Tree.graft_subtree>`.
+
+        A donor whose factors this tree cannot use is refused before
+        anything is copied.
+        """
+        if isinstance(subtree, Tree):
+            self._check_donor(subtree, (
+                n for n in subtree.nodes
+                if mode != 'adopt' or n != subtree.root))
+        return super().graft_subtree(target_node, subtree, mode)
+
+    def _check_donor(self, donor, nodes):
+        """Refuse a donor with a node this tree could not compute.
+
+        ``add_subtree`` and ``graft_subtree`` copy node data as it is, so the
+        layer does not see it, and evaluating it after the copy would fail
+        with the donor half in place.
+        """
+        for node in nodes:
+            data = donor.nodes[node]
+            if 'factor' not in data:
+                raise ValueError(
+                    f"cannot attach a {type(donor).__name__} to a "
+                    f"HarmonicTree: its node {node} has no factor. Build the "
+                    f"part to attach as a HarmonicTree."
+                )
+            _check_factor(data['factor'], self.equave)
 
     def _allocate_donor_ids(self, parent, subtree):
         """``add_subtree``'s allocation: the donor root's id sorts last.

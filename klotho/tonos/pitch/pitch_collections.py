@@ -199,7 +199,22 @@ def _resolve_reference(reference_pitch: Union[Pitch, str, None]) -> Pitch:
     """
     if reference_pitch is None:
         return Pitch(_DEFAULT_REFERENCE)
-    return Pitch(reference_pitch) if isinstance(reference_pitch, str) else reference_pitch
+    # Pitch() reads a string and refuses anything else, such as a frequency.
+    return reference_pitch if isinstance(reference_pitch, Pitch) else Pitch(reference_pitch)
+
+
+def _refuse_text_for_list(where: str, values, what: str = 'degrees') -> None:
+    """Refuse a string where a list belongs.
+
+    Iterating ``'135'`` gives ``'1'``, ``'3'``, ``'5'``, each of them a valid
+    degree, so without this a mistyped list built a chord with no message.
+    """
+    if isinstance(values, (str, bytes, bytearray)):
+        raise TypeError(
+            f"{where} takes a list of {what}, got the text {values!r}, which "
+            f"would be read one character at a time. Put the {what} in a "
+            f"list; one alone is {[values]!r}."
+        )
 
 
 class PitchCollectionBase(ABC):
@@ -438,6 +453,7 @@ class RelativePitchCollection(PitchCollectionBase):
             # raw type separately per branch used to turn a ratio equave into
             # a cents value of the same number -- equave=3 stored as 3 cents.
             equave_value = _resolve_equave(equave, interval_type, type(self).__name__)
+        _refuse_text_for_list(type(self).__name__, degrees)
         converted = [_convert_degree(d) for d in degrees] if degrees else []
 
         if interval_type == "cents":
@@ -514,6 +530,7 @@ class RelativePitchCollection(PitchCollectionBase):
         -------
         RelativePitchCollection
         """
+        _refuse_text_for_list(cls.__name__, intervals, 'intervals')
         if not intervals:
             return cls.from_degrees([], interval_type, equave, reference_pitch)
 
@@ -561,6 +578,7 @@ class RelativePitchCollection(PitchCollectionBase):
         -------
         RelativePitchCollection
         """
+        _refuse_text_for_list(cls.__name__, pcs, 'pitch classes')
         equave_cents = float(mod * 100)
         step_size = equave_cents / mod
         degrees = [float(pc * step_size) for pc in pcs]
@@ -855,8 +873,10 @@ class AbsolutePitchCollection(PitchCollectionBase):
         self._equave = (_resolve_equave(equave, 'ratios', 'AbsolutePitchCollection')
                         if equave is not None else Fraction(2, 1))
         self._equave_cyclic = equave is not None
-        self._reference_pitch = Pitch(reference_pitch) if isinstance(reference_pitch, str) else reference_pitch
+        self._reference_pitch = (None if reference_pitch is None
+                                 else _resolve_reference(reference_pitch))
 
+        _refuse_text_for_list(type(self).__name__, pitches, 'pitches')
         self._pitches: List[Pitch] = []
         for p in pitches:
             if isinstance(p, str):
@@ -1098,6 +1118,7 @@ class PitchCollection:
         RelativePitchCollection
         """
         if mode == "setclass":
+            _refuse_text_for_list('RelativePitchCollection', degrees, 'pitch classes')
             return RelativePitchCollection.from_setclass(
                 [int(pc) for pc in degrees], mod, equave, reference_pitch
             )
@@ -1133,6 +1154,7 @@ class PitchCollection:
         RelativePitchCollection
         """
         if mode == "setclass":
+            _refuse_text_for_list('RelativePitchCollection', intervals, 'intervals')
             step_size = float(mod * 100) / mod
             interval_cents = [float(i) * step_size for i in intervals]
             return RelativePitchCollection.from_intervals(

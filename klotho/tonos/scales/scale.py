@@ -10,6 +10,7 @@ from ..pitch.pitch_collections import (
     _resolve_equave,
     _convert_degree,
     _resolve_reference,
+    _refuse_text_for_list,
 )
 from ..utils.interval_normalization import (
     equave_reduce,
@@ -103,6 +104,7 @@ class Scale(EquaveCyclicMixin, RelativePitchCollection):
         must not try to infer the caller's intent from its type: doing that
         here is what made a cents equave reduce ratio degrees by an octave.
         """
+        _refuse_text_for_list('Scale', degrees)
         if not degrees:
             return []
 

@@ -11,6 +11,7 @@ from ..pitch.pitch_collections import (
     _resolve_equave,
     _convert_degree,
     _resolve_reference,
+    _refuse_text_for_list,
 )
 from ..utils.interval_normalization import (
     equave_reduce,
@@ -99,6 +100,7 @@ class Chord(EquaveCyclicMixin, RelativePitchCollection):
         ``"ratios"``. It is not the raw constructor argument; do not infer
         the caller's intent from its type here.
         """
+        _refuse_text_for_list('Chord', degrees)
         if not degrees:
             return []
 
@@ -537,6 +539,7 @@ class Voicing(RelativePitchCollection):
     def _process_sonority_degrees(self, degrees: DegreeList, interval_type: str,
                                    equave: Union[float, Fraction],
                                    dedupe: bool = True) -> List[IntervalType]:
+        _refuse_text_for_list('Voicing', degrees)
         if not degrees:
             return []
 

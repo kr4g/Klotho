@@ -81,7 +81,11 @@ class Pitch:
         Pitch class name (e.g., ``"C"``, ``"F#"``), pitch with octave
         (e.g., ``"C4"``, ``"Bb-1"``), optionally followed by a signed cents
         deviation (e.g., ``"E4-14c"``, ``"F#3+25.5c"``, ``"E4 (-13.69¢)"``).
-        An octave in the string overrides *octave*.
+        The letter is upper case and takes up to two sharps or two flats;
+        the octave number belongs to the letter, so ``"Cb4"`` is the note
+        below ``"C4"``. An octave in the string overrides *octave*. ``None``
+        (default) is A. For a number use :meth:`from_midi` or
+        :meth:`from_freq`.
     octave : int, optional
         Octave number. Default is 4 (middle octave).
     cents_offset : float, optional
@@ -92,6 +96,10 @@ class Pitch:
 
     Notes
     -----
+    A pitch built from a name has its frequency rounded to four decimals of a
+    hertz, so ``Pitch("C4").freq`` is 261.6256 and not 261.6255653. That is
+    under 0.01 cent from C1 up. Transposing keeps the exact product.
+
     Two pitches are equal when they agree to a hundred-thousandth of a cent
     (both rounded to it on one scale); the partial and the spelling (``C#``
     or ``Db``) do not take part. Ordering and ``hash`` use the same rounded
@@ -101,7 +109,7 @@ class Pitch:
     --------
     >>> p = Pitch("C4")
     >>> p.freq
-    261.6255653005986
+    261.6256
 
     >>> p = Pitch("A", 4, 0.0)
     >>> p.freq
@@ -113,13 +121,13 @@ class Pitch:
 
     >>> p = Pitch.from_freq(880.0)
     >>> str(p)
-    'A5'
+    'Pitch(A5, 880.00 Hz)'
     """
     
     __slots__ = ('_pitchclass', '_octave', '_cents_offset', '_partial', '_freq')
     
     def __init__(self, pitch_input=None, octave=4, cents_offset=0.0, partial=1):
-        if isinstance(pitch_input, str) and len(pitch_input) >= 1:
+        if isinstance(pitch_input, str):
             match = _PITCH_STRING.match(pitch_input)
             if match is None:
                 raise ValueError(
@@ -145,11 +153,13 @@ class Pitch:
             self._partial = partial
             self._freq = pitchclass_to_freq(pitchclass, octave, cents_offset)
         else:
-            self._pitchclass = pitch_input or 'A'
+            if pitch_input is None:
+                pitch_input = 'A'
+            self._pitchclass = pitch_input
             self._octave = octave
             self._cents_offset = cents_offset
             self._partial = partial
-            self._freq = pitchclass_to_freq(pitch_input or 'A', octave, cents_offset)
+            self._freq = pitchclass_to_freq(pitch_input, octave, cents_offset)
     
     @classmethod
     def from_freq(cls, freq: float, partial: Union[int, float, Fraction] = 1):
