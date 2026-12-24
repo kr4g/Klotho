@@ -14,22 +14,13 @@ def _interval_to_shift(interval):
     """Normalize a transposition interval to ``('ratio', Fraction)`` or
     ``('cents', float)``.
 
-    Accepts the same domain as :meth:`Pitch.transpose` (Fraction, int,
-    str, float, ``Ratio``, ``Cent``). Ratio-like inputs stay exact
-    Fractions so ratio-mode degrees keep exact arithmetic.
+    Delegates to the same validation as :meth:`Pitch.transpose` (Fraction,
+    int, str, ``Ratio``, ``Cent``; a bare float is refused as ambiguous and a
+    ratio must be positive). Ratio-like inputs stay exact Fractions so
+    ratio-mode degrees keep exact arithmetic.
     """
-    from ..types import Cent, Ratio
-    if isinstance(interval, Cent):
-        return 'cents', float(interval.magnitude)
-    if isinstance(interval, Ratio):
-        mag = interval.magnitude
-        # Ratio stores its magnitude as a 0-d numpy object array holding a
-        # Fraction; Fraction() cannot read the array, so unwrap the scalar
-        # first (the same move Ratio.numerator makes).
-        if hasattr(mag, 'item'):
-            mag = mag.item()
-        return 'ratio', mag if isinstance(mag, Fraction) else Fraction(mag)
-    return 'ratio', Fraction(interval)
+    from .pitch import _transposition_interval
+    return _transposition_interval(interval)
 
 IntervalType = Union[float, Fraction]
 DegreeList = Union[List[float], List[Fraction], List[int], List[str]]
@@ -306,7 +297,13 @@ class PitchCollectionBase(ABC):
         if isinstance(equave, float):
             from ..types import cent
             return self.transpose(cent(n * equave))
-        return self.transpose(Fraction(equave) ** n)
+        factor = Fraction(equave) ** n
+        if not isinstance(factor, Fraction):
+            # A float n makes Fraction ** n a float; the unit is still a ratio,
+            # so say so rather than trip transpose's bare-float refusal.
+            from ..types import ratio
+            factor = ratio(factor)
+        return self.transpose(factor)
 
     def _flatten_indices(self, index: Iterable) -> List[int]:
         result: List[int] = []
@@ -371,7 +368,7 @@ class PitchCollectionBase(ABC):
                 continue
             if stop is not None and i >= stop:
                 break
-            if abs(pitch.freq - target_pitch.freq) < 1e-6:
+            if pitch == target_pitch:
                 return i
         raise ValueError(f"Value {value} not found in collection")
 
@@ -673,7 +670,7 @@ class RelativePitchCollection(PitchCollectionBase):
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns
@@ -971,7 +968,7 @@ class AbsolutePitchCollection(PitchCollectionBase):
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns

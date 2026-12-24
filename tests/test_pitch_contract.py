@@ -1,0 +1,263 @@
+"""Pitch equality/hash contract, transpose argument guards, cents in pitch strings.
+
+Docket rows: AUD-62 (eq/hash contract), TONOS-18 (bare float read as a ratio),
+TONOS-10 (transpose by zero or a negative ratio), TONOS-17 (``Pitch('E4-14c')``).
+
+Expected values come from the rows and from hand formulas written here
+(12-TET from A4 = 440 Hz, MIDI 69), never from the code under test.
+"""
+from fractions import Fraction
+
+import numpy as np
+import pytest
+
+from klotho.tonos import Pitch, Scale, Chord
+from klotho.tonos.chords.chord import Voicing
+from klotho.tonos.pitch.pitch_collections import AbsolutePitchCollection, RelativePitchCollection
+from klotho.tonos.types import cent, ratio
+
+
+def _et_freq(midi_note, cents=0.0):
+    """Independent 12-TET formula: A4 (MIDI 69) = 440 Hz."""
+    return 440.0 * 2.0 ** ((midi_note - 69) / 12.0 + cents / 1200.0)
+
+
+C4_HZ = _et_freq(60)
+
+
+# ---------------------------------------------------------------------------
+# AUD-62: equal pitches must hash equal
+# ---------------------------------------------------------------------------
+
+def test_aud62_with_partial_twin_hashes_equal():
+    p = Pitch('C4')
+    q = p.with_partial(3)
+    assert p == q  # precondition stated in the row
+    assert hash(p) == hash(q)
+
+
+def test_aud62_set_keeps_one_of_two_equal_pitches():
+    p = Pitch('C4')
+    assert len({p, p.with_partial(3)}) == 1
+
+
+def test_aud62_dict_lookup_finds_equal_twin():
+    p = Pitch('C4')
+    d = {p: 'tonic'}
+    assert d.get(p.with_partial(3)) == 'tonic'
+
+
+def test_aud62_cents_rounding_boundary_does_not_split_equal_pitches():
+    # 0.0499999 and 0.0500001 cents straddle the old hash's 0.1-cent rounding
+    # boundary; 2e-7 cents at 440 Hz is ~5e-8 Hz, far inside equality.
+    a = Pitch('A', 4, 0.0499999)
+    b = Pitch('A', 4, 0.0500001)
+    assert a == b  # precondition
+    assert hash(a) == hash(b)
+
+
+def test_aud62_equal_pitches_are_not_ordered():
+    # Frequencies 1e-7 Hz apart: the row's own tolerance calls them equal, so
+    # neither may be strictly below the other.
+    a = Pitch._from_exact_freq(440.0)
+    b = Pitch._from_exact_freq(440.0000001)
+    assert a == b  # precondition
+    assert not (a < b)
+
+
+def test_aud62_equal_pitches_with_different_raw_frequencies_hash_equal():
+    # 440.0 and 440.0000001 Hz are equal pitches and different floats, so a hash
+    # of the raw frequency splits them; the pairs above share their float.
+    a = Pitch._from_exact_freq(440.0)
+    b = Pitch._from_exact_freq(440.0000001)
+    assert a == b and a.freq != b.freq  # preconditions
+    assert hash(a) == hash(b)
+    assert len({a, b}) == 1
+
+
+def test_aud62_equality_is_transitive_for_a_chain():
+    # Tolerance equality is not transitive (0 ~ 0.6e-6 ~ 1.2e-6 but 0 !~ 1.2e-6),
+    # and no hash can agree with a non-transitive ==. The fix must make == an
+    # equivalence relation.
+    a = Pitch._from_exact_freq(440.0000000)
+    b = Pitch._from_exact_freq(440.0000006)
+    c = Pitch._from_exact_freq(440.0000012)
+    if a == b and b == c:
+        assert a == c
+    if a == c:
+        assert hash(a) == hash(c)
+
+
+def test_aud62_distinct_pitches_stay_distinct():
+    assert Pitch('C4') != Pitch('C#4')
+    assert len({Pitch('C4'), Pitch('C5'), Pitch('G4')}) == 3
+
+
+# Two frequencies < 1e-6 Hz apart that straddle a 6-decimal rounding boundary:
+# distinct pitches under Pitch.__eq__ (exact key), equal under the old tolerance.
+_STRADDLE_P = 440.0000004
+_STRADDLE_Q = 440.0000006
+
+
+@pytest.mark.parametrize("kind", ["absolute", "relative"])
+def test_aud62_collection_index_agrees_with_pitch_eq(kind):
+    # One rule decides pitch identity: coll.index(x) finds a position exactly
+    # when some member == x, and then the same position as list.index(x).
+    p = Pitch._from_exact_freq(_STRADDLE_P)
+    q = Pitch._from_exact_freq(_STRADDLE_Q)
+    assert p != q
+    if kind == "absolute":
+        coll = AbsolutePitchCollection([Pitch('C4'), p])
+    else:
+        coll = RelativePitchCollection(['1/1', '5/4'], reference_pitch=p)
+    members = list(coll.pitches)
+    assert p in members and q not in members
+    for probe in (p, q):
+        if probe in members:
+            assert coll.index(probe) == members.index(probe)
+        else:
+            with pytest.raises(ValueError):
+                coll.index(probe)
+
+
+# ---------------------------------------------------------------------------
+# TONOS-18: a bare float is ambiguous (cents or ratio) and must be refused
+# ---------------------------------------------------------------------------
+
+def test_tonos18_bare_float_refused():
+    with pytest.raises(TypeError):
+        Pitch('C4').transpose(386.31)
+
+
+def test_tonos18_refusal_names_both_spellings():
+    with pytest.raises(TypeError) as info:
+        Pitch('C4').transpose(386.31)
+    msg = str(info.value)
+    assert 'cent(386.31)' in msg
+    assert 'ratio(386.31)' in msg
+
+
+def test_tonos18_numpy_float_refused():
+    with pytest.raises(TypeError):
+        Pitch('C4').transpose(np.float64(1.5))
+
+
+@pytest.mark.parametrize('make', [
+    lambda: AbsolutePitchCollection(['C4', 'E4']),
+    lambda: Scale(['1/1', '9/8', '5/4']),
+    lambda: Chord(['1/1', '5/4', '3/2']),
+    lambda: Voicing(['1/1', '5/4', '3/2']),
+    lambda: RelativePitchCollection(['1/1', '5/4']),
+], ids=['Absolute', 'Scale', 'Chord', 'Voicing', 'Relative'])
+def test_tonos18_collections_refuse_bare_float(make):
+    with pytest.raises(TypeError):
+        make().transpose(386.31)
+
+
+def test_tonos18_typed_cents_still_work():
+    out = Pitch('C4').transpose(cent(386.31))
+    assert out.freq == pytest.approx(C4_HZ * 2 ** (386.31 / 1200), rel=1e-6)
+
+
+def test_tonos18_typed_ratio_of_a_float_still_works():
+    out = Pitch('C4').transpose(ratio(1.5))
+    assert out.freq == pytest.approx(C4_HZ * 1.5, rel=1e-6)
+
+
+def test_tonos18_int_and_string_ratios_still_work():
+    assert Pitch('C4').transpose(2).freq == pytest.approx(C4_HZ * 2, rel=1e-6)
+    assert Pitch('C4').transpose('3/2').freq == pytest.approx(C4_HZ * 1.5, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# TONOS-10: zero or negative ratios refused with the remedy
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('bad', [0, '-3/2', Fraction(-1, 2), ratio('-3/2')],
+                         ids=['zero', 'neg-str', 'neg-fraction', 'neg-Ratio'])
+def test_tonos10_pitch_refuses_nonpositive_ratio_with_remedy(bad):
+    with pytest.raises(ValueError) as info:
+        Pitch('C4').transpose(bad)
+    msg = str(info.value)
+    assert 'must be positive' in msg
+    assert '1/n' in msg
+
+
+@pytest.mark.parametrize('make', [
+    lambda: Scale(['1/1', '9/8', '5/4']),
+    lambda: Chord(['1/1', '5/4', '3/2']),
+    lambda: AbsolutePitchCollection(['C4', 'E4']),
+], ids=['Scale', 'Chord', 'Absolute'])
+def test_tonos10_collections_refuse_zero_with_remedy(make):
+    with pytest.raises(ValueError, match='must be positive'):
+        make().transpose(0)
+
+
+def test_tonos10_voicing_zero_ratio_does_not_collapse_silently():
+    with pytest.raises(ValueError, match='must be positive'):
+        Voicing(['1/1', '5/4']).transpose(0)
+
+
+def test_tonos10_undertone_remedy_works():
+    assert Pitch('C4').transpose('1/3').freq == pytest.approx(C4_HZ / 3, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# TONOS-17: a cents deviation in a pitch string
+# ---------------------------------------------------------------------------
+
+def test_tonos17_negative_cents_suffix_parses():
+    p = Pitch('E4-14c')
+    assert (p.pitchclass, p.octave, p.cents_offset) == ('E', 4, -14.0)
+    assert p.freq == pytest.approx(_et_freq(64, -14.0), abs=1e-4)
+
+
+def test_tonos17_positive_fractional_cents_parse():
+    p = Pitch('F#3+25.5c')
+    assert (p.pitchclass, p.octave, p.cents_offset) == ('F#', 3, 25.5)
+    assert p.freq == pytest.approx(_et_freq(54, 25.5), abs=1e-4)
+
+
+def test_tonos17_printed_deviation_reads_back():
+    # str() prints "Pitch(E4 (-13.69¢), ...)"; the inner spelling must read back.
+    p = Pitch('E4 (-13.69¢)')
+    assert (p.pitchclass, p.octave, p.cents_offset) == ('E', 4, -13.69)
+
+
+def test_tonos17_negative_octave_with_cents():
+    p = Pitch('Bb-1+10c')
+    assert (p.pitchclass, p.octave, p.cents_offset) == ('Bb', -1, 10.0)
+
+
+def test_tonos17_plain_spellings_unchanged():
+    assert (Pitch('Bb-1').pitchclass, Pitch('Bb-1').octave) == ('Bb', -1)
+    assert (Pitch('C#4').pitchclass, Pitch('C#4').octave) == ('C#', 4)
+    assert (Pitch('G').pitchclass, Pitch('G').octave) == ('G', 4)
+
+
+def test_tonos17_unreadable_string_names_the_accepted_form():
+    with pytest.raises(ValueError, match='E4-14c'):
+        Pitch('E4x')
+
+
+# --- review round 2: equave_shift computes its own ratio, so the TONOS-18 float
+# refusal must not fire on a float n. Expected values from the spec: one octave
+# up from C4 doubles the frequency; half an equave multiplies it by sqrt(2).
+
+def test_tonos18_pitch_equave_shift_float_n_is_a_ratio():
+    c4 = Pitch('C4')
+    assert Pitch('C4').equave_shift(1.0).freq == pytest.approx(2 * c4.freq)
+    assert Pitch('C4').equave_shift(-1.0).freq == pytest.approx(c4.freq / 2)
+    assert Pitch('C4').equave_shift(0.5).freq == pytest.approx(c4.freq * 2 ** 0.5)
+
+
+def test_tonos18_chord_equave_shift_float_n_moves_the_root():
+    shifted = Chord(['1/1', '5/4', '3/2']).equave_shift(1.0)
+    assert shifted.reference_pitch.freq == pytest.approx(2 * Pitch('C4').freq)
+
+
+def test_tonos18_voicing_equave_shift_float_n_scales_degrees():
+    down = Voicing(['1/1', '5/4']).equave_shift(-1.0)
+    assert [Fraction(d) for d in down.degrees] == [Fraction(1, 2), Fraction(5, 8)]
+    half = Voicing(['1/1', '5/4']).equave_shift(0.5)
+    assert [float(d) for d in half.degrees] == pytest.approx([2 ** 0.5, 1.25 * 2 ** 0.5])
