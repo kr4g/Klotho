@@ -191,6 +191,33 @@ def _check_span(span):
     return None, 'type'
 
 
+def _check_meas(meas, name):
+    """The one time-signature rule for RhythmTree and TemporalUnit.
+
+    A float is refused: Python has already divided ``6/8`` into ``0.75``, and
+    neither the 6 nor the 8 can be recovered (it built a 3/4 bar; ``4/4``
+    built 1/1). A bar of no length is refused: its notes last 0 seconds and
+    still count as sounding.
+
+    *name* is the caller's own word for the argument (``meas`` or
+    ``tempus``). Returns the :class:`Meas`.
+    """
+    if isinstance(meas, float):
+        raise TypeError(
+            f"{name} cannot be a float; got {meas!r}. Python divides 6/8 into "
+            f"0.75 before Klotho sees it, and the signature is lost. Write it "
+            f"as a string: {name}='6/8'."
+        )
+    checked = Meas(meas)
+    if checked.numerator == 0:
+        raise ValueError(
+            f"{name} cannot have a numerator of zero; got {meas!r}. A bar of "
+            f"no length has no room for a note. For silence, write a bar of "
+            f"rest."
+        )
+    return checked
+
+
 def _refuse_span(span, problem):
     """RhythmTree's wording of a :func:`_check_span` refusal."""
     if problem == 'bool':
@@ -368,7 +395,9 @@ class RhythmTree(Tree):
             :class:`~klotho.chronos.temporal_units.TemporalUnit` applies
             (:func:`_check_span`). Default is 1.
         meas : Meas, Fraction, or str, optional
-            The time signature. Default is ``'1/1'``.
+            The time signature, of non-zero length. A float is refused:
+            write ``'6/8'``, not ``6/8``, which Python reads as ``0.75``.
+            Default is ``'1/1'``.
         subdivisions : tuple, optional
             The proportional subdivisions of the measure. Elements may
             be integers or nested ``(D, S)`` tuples. Default is ``(1, 1)``.
@@ -379,8 +408,11 @@ class RhythmTree(Tree):
         ------
         ValueError
             If *span* is not a positive integer or ``Fraction`` (SPAN-1,
-            SPAN-2), if *subdivisions* is empty at the TOP level (RT-30),
-            or if it fails :meth:`_validate_s_grammar`.
+            SPAN-2), if *meas* has a numerator of zero, if *subdivisions*
+            is empty at the TOP level (RT-30), or if it fails
+            :meth:`_validate_s_grammar`.
+        TypeError
+            If *meas* is a float.
         """
         checked, problem = _check_span(span)
         if problem is not None:
@@ -398,11 +430,12 @@ class RhythmTree(Tree):
                 "the bar. A nested empty group -- the (1, ()) pair inside "
                 "(1, (1, ())) -- is still accepted."
             )
-        super().__init__(Meas(meas).numerator * span, casted)
+        meas = _check_meas(meas, 'meas')
+        super().__init__(meas.numerator * span, casted)
         
         self._meta['span'] = span
-        self._meta['meas'] = str(Meas(meas))
-        self._list = Group((Meas(meas).numerator * span, casted))
+        self._meta['meas'] = str(meas)
+        self._list = Group((meas.numerator * span, casted))
         
         self._evaluate()
         self._group_dirty = False

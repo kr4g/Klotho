@@ -51,7 +51,7 @@ import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
 from ..types import Bpm
-from ..rhythm_trees.rhythm_tree import _check_span
+from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
 
@@ -999,8 +999,10 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         float, ``2.0`` included, are refused. This is the same rule
         :class:`~klotho.chronos.rhythm_trees.RhythmTree` applies, decided
         by one shared predicate (ruling ON-5). Default is 1.
-    tempus : Meas, Fraction, int, float, or str, optional
-        The time signature. Default is ``'4/4'``.
+    tempus : Meas, Fraction, int, or str, optional
+        The time signature, of non-zero length. A float is refused: write
+        ``'6/8'``, not ``6/8``, which Python reads as ``0.75``. Default is
+        ``'4/4'``.
     prolatio : tuple or str, optional
         The subdivision specification. A tuple gives explicit proportions;
         a string selects a preset (``'d'`` = duration, ``'r'`` = rest,
@@ -1027,7 +1029,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     """
     def __init__(self,
                  span     : Union[int,Fraction]                = 1,
-                 tempus   : Union[Meas,Fraction,int,float,str] = _UNSET,
+                 tempus   : Union[Meas,Fraction,int,str]       = _UNSET,
                  prolatio : Union[tuple,str]                   = 'd',
                  beat     : Union[None,Fraction,int,float,str] = None,
                  bpm      : Union[None,int,float]              = None,
@@ -1064,7 +1066,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         else:
             attributed.add('tempus')
 
-        self._rt     = self._set_rt(span, abs(Meas(tempus)), prolatio)
+        self._rt     = self._set_rt(span, abs(_check_meas(tempus, 'tempus')), prolatio)
         self._real_times = {}
 
         # `is None`, not truthiness: beat=0/bpm=0 used to coerce silently
