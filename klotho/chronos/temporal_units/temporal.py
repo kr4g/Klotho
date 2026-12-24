@@ -50,6 +50,7 @@ from fractions import Fraction
 import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
+from ..types import Bpm
 from ..rhythm_trees.rhythm_tree import _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
@@ -855,6 +856,68 @@ class Chronon(metaclass=TemporalMeta):
         return self.__str__()
 
 
+def _check_bpm(bpm):
+    """Return *bpm* as a positive, finite real number, or refuse it by name.
+
+    A numeric string is read (``'120'`` -> ``120``): a value typed into a
+    form field arrives as text. A non-positive tempo used to build a unit
+    that ran backwards while its event table looked right (AUD-17), and a
+    value that is no number failed later, inside the timing code, without
+    naming ``bpm`` (TEMPO-6, WARN-7).
+    """
+    value = bpm.magnitude.item() if isinstance(bpm, Bpm) else bpm
+    if isinstance(value, str):
+        try:
+            value = Fraction(value)
+        except (ValueError, ZeroDivisionError):
+            raise ValueError(
+                f"bpm must be a number of beats per minute; got {bpm!r}"
+            ) from None
+        value = value.numerator if value.denominator == 1 else float(value)
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(
+            f"bpm must be a number of beats per minute; got "
+            f"{type(bpm).__name__}: {bpm!r}"
+        )
+    if value == 0:
+        raise ValueError(
+            "bpm cannot be zero -- nothing is inferred from it. "
+            "Omit bpm for the default (60)."
+        )
+    if not 0 < value < float('inf'):
+        raise ValueError(
+            f"bpm must be positive and finite; got {bpm!r}. A negative tempo "
+            f"runs the unit backwards, which is not a passage a player could "
+            f"read."
+        )
+    return value
+
+
+def _check_beat(beat):
+    """Return *beat* as a positive ``Fraction``, or refuse it by name."""
+    try:
+        value = None if isinstance(beat, bool) else Fraction(beat)
+    except (TypeError, ValueError, ArithmeticError):
+        value = None
+    if value is None:
+        raise (ValueError if isinstance(beat, (str, float)) else TypeError)(
+            f"beat must be a note value such as '1/4'; got "
+            f"{type(beat).__name__}: {beat!r}"
+        )
+    if value == 0:
+        raise ValueError(
+            "beat cannot be zero -- a zero beat has no duration and "
+            "no tempo can be inferred from it. Omit beat for the "
+            "default (1/tempus-denominator)."
+        )
+    if value < 0:
+        raise ValueError(
+            f"beat must be positive; got {beat!r}. A negative beat runs the "
+            f"unit backwards, which is not a passage a player could read."
+        )
+    return value
+
+
 def _refuse_ut_span(span, problem):
     """TemporalUnit's wording of a ``_check_span`` refusal (ruling ON-5).
 
@@ -949,10 +1012,12 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         The beat reference for tempo calculation. When None, defaults to
         ``1/tempus-denominator`` (6/8 gets 1/8) — a default for now, an
         ambient-context read later (NEW-39); never "tempo-free", which is
-        what a bare :class:`RhythmTree` is. Zero raises. Default is None.
-    bpm : int, float, or None, optional
-        Beats per minute. When None, defaults to 60 (same contract as
-        *beat*). Zero raises. Default is None.
+        what a bare :class:`RhythmTree` is. Must be positive. Default is
+        None.
+    bpm : int, float, str, or None, optional
+        Beats per minute, positive and finite. A numeric string such as
+        ``'120'`` is read as the number. When None, defaults to 60 (same
+        contract as *beat*). Default is None.
 
     Examples
     --------
@@ -1007,23 +1072,12 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         if beat is None:
             self._beat = Fraction(1, self._rt.meas._denominator)
         else:
-            self._beat = Fraction(beat)
-            if self._beat == 0:
-                raise ValueError(
-                    "beat cannot be zero -- a zero beat has no duration and "
-                    "no tempo can be inferred from it. Omit beat for the "
-                    "default (1/tempus-denominator)."
-                )
+            self._beat = _check_beat(beat)
             attributed.add('beat')
         if bpm is None:
             self._bpm = 60
         else:
-            if bpm == 0:
-                raise ValueError(
-                    "bpm cannot be zero -- nothing is inferred from it. "
-                    "Omit bpm for the default (60)."
-                )
-            self._bpm = bpm
+            self._bpm = _check_bpm(bpm)
             attributed.add('bpm')
         self._attributed = frozenset(attributed)
         self._offset = 0.0
@@ -1369,6 +1423,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         duration is immutable; duration editing is mediated by
         :meth:`klotho.thetos.composition.score.ScoreItem.set_duration`.
         """
+        if not factor > 0:
+            raise ValueError(f"tempo factor must be positive; got {factor!r}")
         self._bpm = self._bpm * factor
         self._invalidate_timing_cache()
 
@@ -2047,6 +2103,14 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         return c
 
 
+def _event_count(item):
+    """Events under *item*: a unit's own, or the sum over a container's members."""
+    if isinstance(item, TemporalUnit):
+        return len(item)
+    members = item._rows if isinstance(item, TemporalBlock) else item._seq
+    return sum(_event_count(member) for member in members)
+
+
 class TemporalUnitSequence(_RepeatableTemporal, metaclass=TemporalMeta):
     """
     An ordered sequence of :class:`TemporalUnit` objects representing
@@ -2174,8 +2238,13 @@ class TemporalUnitSequence(_RepeatableTemporal, metaclass=TemporalMeta):
 
     @property
     def onsets(self):
-        """A tuple of onset times (in seconds) for each TemporalUnit in the sequence."""
-        return calc_onsets(self.durations)
+        """A tuple of onset times (in seconds) for each member of the sequence.
+
+        Absolute, like :attr:`start` and the members' own ``start``: a
+        sequence placed at 8 s in a block or a score begins at 8, not at 0.
+        """
+        offset = self._offset
+        return tuple(onset + offset for onset in calc_onsets(self.durations))
     
     @property    
     def durations(self):
@@ -2199,8 +2268,11 @@ class TemporalUnitSequence(_RepeatableTemporal, metaclass=TemporalMeta):
 
     @property
     def size(self):
-        """The total number of events across all TemporalUnits in the sequence."""
-        return sum(len(ut) for ut in self._seq)
+        """The total number of events in the sequence, nested members included.
+
+        ``len()`` counts members; this counts what is played (and rests).
+        """
+        return sum(_event_count(member) for member in self._seq)
     
     @property
     def time(self):
@@ -3162,6 +3234,14 @@ class TemporalBlock(_RepeatableTemporal, metaclass=TemporalMeta):
         self._axis = _validate_axis(axis)
         self._align_rows()
 
+    @property
+    def size(self):
+        """The total number of events across all rows, nested members included.
+
+        ``len()`` counts rows; this counts what is played (and rests).
+        """
+        return _event_count(self)
+
     def _scale_bpm(self, factor: float) -> None:
         """Multiply every row's bpm(s) by ``factor`` and realign.
 
@@ -3348,12 +3428,7 @@ def _walk_block_events(obj, voice: str):
     The walk is built from each unit's ``_materialize_events()`` rather
     than from any container's onset tuple, for two reasons:
 
-    * ``TemporalUnitSequence.onsets`` ignores the sequence's own
-      ``_offset``, so a sequence placed at a non-zero time reports onsets
-      relative to itself while its member units correctly report absolute
-      ones. Reading it here would put a whole shifted row at the wrong
-      absolute time. (That inconsistency is a separate defect; this walk
-      routes around it rather than depending on it.)
+    * a container's onsets date its members, not the events inside them.
     * :class:`~klotho.thetos.composition.compositional.CompositionalUnit`
       overrides ``events`` with a different schema (``dur``,
       ``metric_dur``, ``instrument``), so composing the units' DataFrames
