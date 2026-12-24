@@ -1071,6 +1071,16 @@ class ParameterTree(ParameterApiMixin, Tree):
     def __getitem__(self, node):
         return ParameterNode(self, node)
 
+    def _write_node_data(self, node, attrs, replace=False):
+        """On this tree a node's data IS its parameters, so a name that comes
+        in through a node-data door (``add_child``, ``replace_node``,
+        ``set_node_data``) is a field like any other. Unregistered, it stayed
+        out of sight until some other write used the same name.
+        """
+        super()._write_node_data(node, attrs, replace)
+        self._param_layer._pfields.update(
+            k for k in attrs if k != 'label' and not is_mfield_storage_key(k))
+
 
 class ParameterNode:
     """
