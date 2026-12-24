@@ -1,6 +1,39 @@
 import numpy as np
 from typing import Union, List, Sequence
 
+def _whole_number(value) -> int:
+    """*value* as an ``int``, refusing one that is not a whole number."""
+    try:
+        whole = int(value)
+        if isinstance(value, str) or whole == value:
+            return whole
+    except (ValueError, OverflowError):     # '2.5', NaN, infinity
+        pass
+    raise ValueError(
+        f"a Contour holds whole scale-degree numbers, got {value!r}. Round it "
+        f"first, with round() or int(), to say which way it goes."
+    )
+
+
+def _whole_array(values) -> np.ndarray:
+    """*values* as an integer array of the same shape.
+
+    ``np.asarray(values, dtype=int)`` cuts the fraction off a float with no
+    message, so every value that is not already an integer is checked.
+    """
+    arr = np.asarray(values)
+    if arr.dtype.kind in 'bi':
+        return arr.astype(int)
+    whole = [_whole_number(v) for v in arr.ravel().tolist()]
+    try:
+        return np.array(whole, dtype=int).reshape(arr.shape)
+    except OverflowError:
+        raise ValueError(
+            f"a Contour value is too large: {max(whole, key=abs)} does not "
+            f"fit a 64-bit integer."
+        ) from None
+
+
 class Contour:
     """
     A pitch contour represented as a 1-D numpy array of integers.
@@ -19,7 +52,15 @@ class Contour:
         Sequence of integers representing the contour. A
         :class:`~klotho.topos.collections.sequences.Pattern` is
         materialized over one full period (without advancing or
-        disturbing the pattern's iteration state).
+        disturbing the pattern's iteration state). A whole number may be
+        spelled as a float (``2.0``); a value with a fractional part raises
+        ``ValueError``.
+
+    Notes
+    -----
+    Adding, subtracting or combining with a value that has a fractional part
+    raises ``ValueError`` too. Multiplying or dividing by a number scales the
+    contour and cuts each result toward zero, so it stays whole.
 
     Examples
     --------
@@ -49,7 +90,7 @@ class Contour:
             from klotho.topos.collections.sequences import Pattern
             if isinstance(values, Pattern):
                 values = values.materialize_period()
-            self._values = np.asarray(values, dtype=int).flatten()
+            self._values = _whole_array(values).flatten()
     
     @classmethod
     def outer(cls, a: Union['Contour', Sequence[int], np.ndarray], 
@@ -81,8 +122,8 @@ class Contour:
         >>> Contour.outer(Contour([6, 2, 4, 0]), [0, 3, 1])
         Contour([6, 9, 7, 2, 5, 3, 4, 7, 5, 0, 3, 1])
         """
-        a_arr = a._values if isinstance(a, cls) else np.asarray(a, dtype=int)
-        b_arr = b._values if isinstance(b, cls) else np.asarray(b, dtype=int)
+        a_arr = a._values if isinstance(a, cls) else _whole_array(a)
+        b_arr = b._values if isinstance(b, cls) else _whole_array(b)
         return cls(np.add.outer(a_arr, b_arr).flatten())
     
     @classmethod
@@ -130,32 +171,32 @@ class Contour:
         if isinstance(other, Contour):
             return Contour(self._values + other._values)
         elif isinstance(other, (int, float, np.integer, np.floating)):
-            return Contour(self._values + int(other))
+            return Contour(self._values + _whole_number(other))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(self._values + np.asarray(other, dtype=int))
+            return Contour(self._values + _whole_array(other))
         return NotImplemented
     
     def __radd__(self, other: Union[int, float, Sequence[int], np.ndarray]) -> 'Contour':
         if isinstance(other, (int, float, np.integer, np.floating)):
-            return Contour(int(other) + self._values)
+            return Contour(_whole_number(other) + self._values)
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(np.asarray(other, dtype=int) + self._values)
+            return Contour(_whole_array(other) + self._values)
         return NotImplemented
     
     def __sub__(self, other: Union[int, float, 'Contour', Sequence[int], np.ndarray]) -> 'Contour':
         if isinstance(other, Contour):
             return Contour(self._values - other._values)
         elif isinstance(other, (int, float, np.integer, np.floating)):
-            return Contour(self._values - int(other))
+            return Contour(self._values - _whole_number(other))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(self._values - np.asarray(other, dtype=int))
+            return Contour(self._values - _whole_array(other))
         return NotImplemented
     
     def __rsub__(self, other: Union[int, float, Sequence[int], np.ndarray]) -> 'Contour':
         if isinstance(other, (int, float, np.integer, np.floating)):
-            return Contour(int(other) - self._values)
+            return Contour(_whole_number(other) - self._values)
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(np.asarray(other, dtype=int) - self._values)
+            return Contour(_whole_array(other) - self._values)
         return NotImplemented
     
     def __mul__(self, other: Union[int, float, 'Contour', Sequence[int], np.ndarray]) -> 'Contour':
@@ -164,14 +205,14 @@ class Contour:
         elif isinstance(other, (int, float, np.integer, np.floating)):
             return Contour((self._values * other).astype(int))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(self._values * np.asarray(other, dtype=int))
+            return Contour(self._values * _whole_array(other))
         return NotImplemented
     
     def __rmul__(self, other: Union[int, float, Sequence[int], np.ndarray]) -> 'Contour':
         if isinstance(other, (int, float, np.integer, np.floating)):
             return Contour((other * self._values).astype(int))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(np.asarray(other, dtype=int) * self._values)
+            return Contour(_whole_array(other) * self._values)
         return NotImplemented
     
     def __truediv__(self, other: Union[int, float, 'Contour', Sequence[int], np.ndarray]) -> 'Contour':
@@ -184,7 +225,7 @@ class Contour:
                 raise ValueError("Cannot divide by zero")
             return Contour((self._values / other).astype(int))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            other_arr = np.asarray(other, dtype=int)
+            other_arr = _whole_array(other)
             if np.any(other_arr == 0):
                 raise ValueError("Cannot divide by zero")
             return Contour((self._values / other_arr).astype(int))
@@ -196,7 +237,7 @@ class Contour:
         if isinstance(other, (int, float, np.integer, np.floating)):
             return Contour((other / self._values).astype(int))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour((np.asarray(other, dtype=int) / self._values).astype(int))
+            return Contour((_whole_array(other) / self._values).astype(int))
         return NotImplemented
     
     def __floordiv__(self, other: Union[int, float, 'Contour', Sequence[int], np.ndarray]) -> 'Contour':
@@ -207,9 +248,9 @@ class Contour:
         elif isinstance(other, (int, float, np.integer, np.floating)):
             if other == 0:
                 raise ValueError("Cannot floor divide by zero")
-            return Contour(self._values // int(other))
+            return Contour(self._values // _whole_number(other))
         elif isinstance(other, (list, tuple, np.ndarray)):
-            other_arr = np.asarray(other, dtype=int)
+            other_arr = _whole_array(other)
             if np.any(other_arr == 0):
                 raise ValueError("Cannot floor divide by zero")
             return Contour(self._values // other_arr)
@@ -219,9 +260,9 @@ class Contour:
         if np.any(self._values == 0):
             raise ValueError("Cannot floor divide by zero")
         if isinstance(other, (int, float, np.integer, np.floating)):
-            return Contour(int(other) // self._values)
+            return Contour(_whole_number(other) // self._values)
         elif isinstance(other, (list, tuple, np.ndarray)):
-            return Contour(np.asarray(other, dtype=int) // self._values)
+            return Contour(_whole_array(other) // self._values)
         return NotImplemented
     
     def __mod__(self, other: Union[int, float]) -> 'Contour':
@@ -238,7 +279,7 @@ class Contour:
         Contour([1, -1, -1, 0, 0])
         """
         if isinstance(other, (int, float, np.integer, np.floating)) and other != 0:
-            mod_val = int(other)
+            mod_val = _whole_number(other)
             return Contour(np.sign(self._values) * (np.abs(self._values) % mod_val))
         raise ValueError("Cannot modulo by zero or non-numeric value")
     

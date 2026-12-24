@@ -16,7 +16,7 @@ from ..utils.interval_normalization import (
     equave_reduce,
     check_reduction_cost,
     _refuse_degenerate_equave,
-    _refuse_non_positive,
+    _refuse_degree_not_a_ratio,
 )
 import numpy as np
 
@@ -126,22 +126,22 @@ class Chord(EquaveCyclicMixin, RelativePitchCollection):
             unique.sort()
         else:
             converted = [d if isinstance(d, Fraction) else Fraction(d) if isinstance(d, int) else d for d in converted]
+            for d in converted:
+                if not 0 < d < float('inf'):
+                    raise _refuse_degree_not_a_ratio('Chord', d)
             has_float = any(isinstance(d, float) for d in converted)
             if has_float:
                 equave_val = float(equave)
                 # This branch carries its own copy of the equave_reduce loop,
-                # so it needs the same guards; without them a 0 degree froze
-                # the interpreter here instead of raising. The equave check is
-                # unreachable from the constructor now that _resolve_equave
-                # refuses first; it stays because this method is callable on
-                # its own and the loop below is unbounded without it.
+                # so it needs the same guard. It is unreachable from the
+                # constructor, where _resolve_equave refuses first; it stays
+                # because this method is callable on its own and the loop
+                # below is unbounded without it.
                 if equave_val <= 1:
                     raise _refuse_degenerate_equave('Chord', equave_val)
                 reduced = []
                 for d in converted:
                     val = float(d)
-                    if val <= 0:
-                        raise _refuse_non_positive('Chord', 'degree', val)
                     while val < 1:
                         val *= equave_val
                     while val >= equave_val:

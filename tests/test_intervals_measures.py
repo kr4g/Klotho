@@ -47,6 +47,13 @@ class TestHarmonicity:
         assert harmonicity('4/3') == pytest.approx(-0.2143, abs=1e-4)
         assert harmonicity('3/2') == -harmonicity('2/3')
 
+    def test_equally_digestible_sides_keep_the_magnitude(self):
+        # xi(2^8) = 8 = xi(3^3) and xi(2^32) = 32 = xi(5^5). Barlow's sgn is
+        # +1 for every value that is not negative, so h = +1 / (xi + xi).
+        assert harmonicity('256/27') == 1 / 16
+        assert harmonicity('27/256') == 1 / 16
+        assert harmonicity(f'{2 ** 32}/{5 ** 5}') == 1 / 64
+
     def test_simpler_ratios_score_higher(self):
         assert abs(harmonicity('3/2')) > abs(harmonicity('5/4')) > abs(harmonicity('15/8'))
 

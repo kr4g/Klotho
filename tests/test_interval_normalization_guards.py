@@ -193,12 +193,20 @@ class TestScaleAndChordRefuseInsteadOfHanging:
         of a cent takes 700,000 and returned nothing in 120 seconds. Both are
         the symptom this module exists to prevent, so the cost of the
         reduction is priced before any of it runs.
+
+        Float degrees reduce in floats, which do not grow, so only the step
+        count bounds them: 3/2 is 405,465 steps of 1.000001 and 4,054 steps
+        of 1.0001.
         """
-        for equave in (Fraction(1000001, 1000000), 1.000001, Fraction(10001, 10000)):
+        for equave in (Fraction(1000001, 1000000), 1.000001):
             with pytest.raises(ValueError, match="too close to the unison"):
                 Scale([1.0, 1.5], equave=equave)
+        for equave in (Fraction(1000001, 1000000), 1.000001, Fraction(10001, 10000)):
             with pytest.raises(ValueError, match="too close to the unison"):
                 Scale(["1/1", "3/2"], equave=equave)
+        remainder = 1.5 / 1.0001 ** 4054
+        assert Scale([1.0, 1.5], equave=Fraction(10001, 10000)).degrees == pytest.approx(
+            [1.0, remainder], rel=1e-9)
 
     def test_scale_near_unison_equave_in_cents_mode_too(self):
         """Cents mode subtracts rather than divides, so it does not build
