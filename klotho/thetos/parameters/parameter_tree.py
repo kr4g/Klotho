@@ -514,7 +514,7 @@ class ParameterLayer(TreeLayer):
         """
         from ..composition.compositional import _instrument_shape_error
         from ..instruments.base import Instrument, Effect
-        if not isinstance(instrument, (str, int, Instrument, Effect)):
+        if not isinstance(instrument, (str, Instrument, Effect)):
             raise TypeError(_instrument_shape_error(instrument))
         if hasattr(instrument, 'pfields'):
             # The outcome depends only on the instrument's key set (fixed once
