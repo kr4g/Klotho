@@ -191,7 +191,7 @@ def test_curve_follows_an_item_that_moves():
 
 
 def test_curve_on_notes_needs_the_setting_everywhere():
-    """Ruled: a curve may span instruments when each has the parameter."""
+    """A curve may span instruments when each has the parameter."""
     s = lead(notes={'toneLPFRatio': Env([1, 4])})
     lower(s)
     s.new(1, 1, 'kl_kicktone', track='lead')
