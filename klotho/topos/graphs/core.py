@@ -338,57 +338,88 @@ class GraphCore:
         cache[key] = result
         return result
 
-    def descendants(self, node):
-        """Returns all descendants of a node using native RustworkX algorithm."""
+    def _require_directed(self, verb):
+        """Refuse a directed question asked of an undirected graph.
+
+        Reachability "downstream"/"upstream" and topological order only mean
+        something when edges have a direction. On an undirected graph these
+        verbs used to answer anyway -- ``descendants``/``ancestors`` returned
+        ``()`` (a bare ``except`` swallowed rustworkx's ``TypeError``) and
+        ``topological_sort`` returned the node list -- both plausible-looking
+        wrong answers (AUD-67, LAYER-29). Raise instead.
+        """
+        if not self.is_directed():
+            raise TypeError(
+                f"{verb}() needs a directed graph; {type(self).__name__} is "
+                f"undirected, so it has no direction to follow. Use neighbors() "
+                f"for adjacency, or build a directed graph with the edge "
+                f"directions you mean."
+            )
+
+    def _reachable(self, rx_fn, key, node):
         cache = self._traversal_cache()
-        key = ('g_desc', node)
         try:
             return cache[key]
         except KeyError:
             pass
-        try:
-            result = tuple(rx.descendants(self._rx, node))
-        except Exception:
+        if not _addressable(node):
             result = tuple()
+        else:
+            try:
+                result = tuple(rx_fn(self._rx, node))
+            except IndexError:
+                # An absent node reaches nothing: the documented convention.
+                # Only this error is the absent-node signal; anything else
+                # (a non-integer node is a TypeError) propagates.
+                result = tuple()
         cache[key] = result
         return result
+
+    def descendants(self, node):
+        """Every node reachable from ``node`` along edge direction.
+
+        An absent node has no descendants (``()``). Raises ``TypeError`` on
+        an undirected graph, and for a node argument that is not an integer.
+        """
+        self._require_directed('descendants')
+        return self._reachable(rx.descendants, ('g_desc', node), node)
 
     def ancestors(self, node):
-        """Returns all ancestors of a node using native RustworkX algorithm."""
-        cache = self._traversal_cache()
-        key = ('g_anc', node)
-        try:
-            return cache[key]
-        except KeyError:
-            pass
-        try:
-            result = tuple(rx.ancestors(self._rx, node))
-        except Exception:
-            result = tuple()
-        cache[key] = result
-        return result
+        """Every node from which ``node`` is reachable along edge direction.
+
+        An absent node has no ancestors (``()``). Raises ``TypeError`` on an
+        undirected graph, and for a node argument that is not an integer.
+        """
+        self._require_directed('ancestors')
+        return self._reachable(rx.ancestors, ('g_anc', node), node)
 
     def topological_sort(self):
-        """Returns nodes in topological order."""
-        if hasattr(self._rx, 'out_degree'):
-            indices = rx.topological_sort(self._rx)
-        else:
-            indices = self._rx.node_indices()
+        """Returns nodes in topological order.
 
+        Raises ``TypeError`` on an undirected graph, which has no order to
+        give (it used to return the bare node list, LAYER-29).
+        """
+        self._require_directed('topological_sort')
+        indices = rx.topological_sort(self._rx)
         return (idx for idx in indices)
 
     def to_directed(self):
-        """Return a directed version of this graph as a mutable :class:`Graph`."""
+        """Return a directed version of this graph as a mutable :class:`Graph`.
+
+        Every node and edge payload is a fresh dict (one level deep, the same
+        freshening :meth:`_copy_rx` applies), so an in-place write on either
+        graph is never felt by the other (AUD-156).
+        """
         from .graphs import Graph
 
         directed_rx = rx.PyDiGraph()
 
         for idx in self._rx.node_indices():
             node_data = self._rx.get_node_data(idx)
-            directed_rx.add_node(node_data)
+            directed_rx.add_node(dict(node_data) if isinstance(node_data, dict) else node_data)
 
         for src, tgt, edge_data in self.edges(data=True):
-            directed_rx.add_edge(src, tgt, edge_data)
+            directed_rx.add_edge(src, tgt, dict(edge_data))
 
         new_graph = Graph.__new__(Graph)
         new_graph._rx = directed_rx
@@ -406,11 +437,16 @@ class GraphCore:
         return self._rx.num_edges()
 
     def nodes_with_data(self, data=True):
-        """Return nodes with their data."""
+        """Return nodes with their data.
+
+        The data is a read-only ``MappingProxyType``, like every other node
+        view: write through ``set_node_data``/``update_node_data`` so layer
+        recomputation runs (AUD-65).
+        """
         if data:
             for idx in self._rx.node_indices():
                 node_data = self._rx.get_node_data(idx)
-                yield (idx, node_data if isinstance(node_data, dict) else {})
+                yield (idx, MappingProxyType(node_data if isinstance(node_data, dict) else {}))
         else:
             for idx in self._rx.node_indices():
                 yield idx
@@ -443,7 +479,14 @@ class GraphCore:
         maintainer would guess -- "nodes are added in the order given" --
         makes a sorted list monotone too. Sorting costs nothing and removes
         the need to know which of the two is true.
+
+        Raises
+        ------
+        TypeError
+            On an undirected graph: there is no "starting from" without a
+            direction. It used to return the lone node.
         """
+        self._require_directed('subgraph')
         if node not in self:
             raise ValueError(f"Node {node} not found in graph")
 
@@ -656,17 +699,18 @@ class GraphEdgeView:
         return self._owner.number_of_edges()
 
     def __call__(self, data=False):
-        """Return edges with optional data."""
+        """Return edges with optional data (read-only mappings, AUD-65)."""
         if data:
             for src_idx, tgt_idx in self._owner._rx.edge_list():
                 edge_data = self._owner._rx.get_edge_data(src_idx, tgt_idx)
-                yield (src_idx, tgt_idx, edge_data if isinstance(edge_data, dict) else {})
+                yield (src_idx, tgt_idx,
+                       MappingProxyType(edge_data if isinstance(edge_data, dict) else {}))
         else:
             for src_idx, tgt_idx in self._owner._rx.edge_list():
                 yield (src_idx, tgt_idx)
 
     def __getitem__(self, edge):
-        """Get edge data for a given edge (u, v)."""
+        """Get edge data for a given edge (u, v), as a read-only mapping (AUD-65)."""
         u, v = edge
         edge_data = self._owner._rx.get_edge_data(u, v)
-        return edge_data if isinstance(edge_data, dict) else {}
+        return MappingProxyType(edge_data if isinstance(edge_data, dict) else {})

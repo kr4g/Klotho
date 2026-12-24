@@ -272,7 +272,7 @@ the `Tree` structural API:
 | `graft_subtree` | Replace a leaf with a subtree |
 | `move_subtree` | Move a subtree to a new parent |
 | `prune_to_depth` | Truncate the tree |
-| `prune_leaves` | Remove *n* leaves |
+| `prune_leaves` | Remove *n* levels, leaves first |
 
 Each of these ends in `_post_mutation`, which invalidates caches
 (marking the `Group` representation dirty for lazy rebuild) and
@@ -288,10 +288,9 @@ notifies every attached layer via `on_structure_changed`.
 self._structure_version += 1
 ```
 
-Every structural or data mutation bumps `_structure_version`.  Cached
-methods are decorated with `@lru_cache` and include
-`_structure_version` as a cache key, automatically invalidating on
-the next access after a mutation.
+Every structural or data mutation bumps `_structure_version`.  Traversal
+answers are kept in a per-graph dict stamped with that version; the next
+read after a mutation finds the stamp out of date and starts a new dict.
 
 ### Cached Properties
 
@@ -307,7 +306,7 @@ the next access after a mutation.
 flowchart LR
     MUT["mutation"] --> INV["_invalidate_caches()"]
     INV --> BUMP["_structure_version += 1"]
-    BUMP --> CLEAR["clear lru_cache on<br/>descendants, ancestors,<br/>successors, predecessors"]
+    BUMP --> CLEAR["stale: traversal dict of<br/>descendants, ancestors,<br/>successors, predecessors"]
     INV --> LAYERS["layer.invalidate() for each layer"]
     LAYERS --> EFF["ParameterLayer:<br/>_effective_cache = None"]
 ```

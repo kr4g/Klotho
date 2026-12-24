@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 import rustworkx as rx
 from typing import List, TypeVar, Optional, Any, Union, Dict, Tuple
 
@@ -70,7 +72,7 @@ class Graph(GraphCore):
             raise ValueError("node_mode must be 'label' or 'id'")
 
         def ensure_node(node_value, attrs=None):
-            attrs = dict(attrs) if isinstance(attrs, dict) else {}
+            attrs = dict(attrs) if isinstance(attrs, Mapping) else {}
             if node_mode == 'id':
                 if not isinstance(node_value, int):
                     raise TypeError("node_mode='id' requires integer node values")
@@ -93,7 +95,7 @@ class Graph(GraphCore):
 
         if nodes:
             for node_entry in nodes:
-                if isinstance(node_entry, tuple) and len(node_entry) == 2 and isinstance(node_entry[1], dict):
+                if isinstance(node_entry, tuple) and len(node_entry) == 2 and isinstance(node_entry[1], Mapping):
                     ensure_node(node_entry[0], node_entry[1])
                 else:
                     ensure_node(node_entry)
@@ -105,7 +107,7 @@ class Graph(GraphCore):
                     edge_attrs = {}
                 elif len(edge) == 3:
                     u_label, v_label, edge_attrs = edge
-                    edge_attrs = dict(edge_attrs) if isinstance(edge_attrs, dict) else {}
+                    edge_attrs = dict(edge_attrs) if isinstance(edge_attrs, Mapping) else {}
                 else:
                     raise ValueError("Edges must be (u, v) or (u, v, attrs)")
 

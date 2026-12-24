@@ -1,3 +1,4 @@
+from types import MappingProxyType
 from typing import Tuple, List, Union
 import pandas as pd
 from ..core import GraphCore
@@ -293,7 +294,8 @@ class LatticeEdgeView:
                 tgt_coord = self._lattice._node_to_coord.get(tgt_node)
                 if src_coord is not None and tgt_coord is not None:
                     edge_data = self._lattice._rx.get_edge_data(src_node, tgt_node)
-                    yield (src_coord, tgt_coord, edge_data if isinstance(edge_data, dict) else {})
+                    yield (src_coord, tgt_coord,
+                           MappingProxyType(edge_data if isinstance(edge_data, dict) else {}))
         else:
             for src_coord, tgt_coord in self:
                 yield (src_coord, tgt_coord)
