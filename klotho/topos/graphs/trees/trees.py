@@ -574,6 +574,15 @@ class Tree(GraphCore):
             lca = a
         return lca
 
+    def subgraph(self, node, renumber=True):
+        """The subtree under *node*, of this tree's own class.
+
+        Everything reachable from a node of a tree is its subtree, so this is
+        :meth:`subtree`. It used to rebuild a bare ``Tree`` from the labels:
+        the subgraph of a rhythm tree had no durations (AUD-66).
+        """
+        return self.subtree(node, renumber=renumber)
+
     def subtree(self, node, renumber=True):
         """Extract a tree subtree rooted at the given node.
 
@@ -1332,6 +1341,13 @@ class Tree(GraphCore):
 
         return new_tree
 
+    def _copy_own_state(self, new_tree):
+        """Nothing here: :meth:`__deepcopy__` below carries a tree's state.
+
+        Layers bind to one tree and an observer to one owner, so neither can
+        be handed over as it stands.
+        """
+
     def __deepcopy__(self, memo):
         """Create a deep copy of the tree including Tree-specific attributes.
 
@@ -1420,8 +1436,12 @@ class Tree(GraphCore):
             else:
                 tree = cls(children_structure, tuple())
         else:
-            base_tree = Tree._from_graph(G, clear_attributes, renumber=False, node_attr=node_attr)
-            tree = cls._from_base_tree(base_tree)
+            raise NotImplementedError(
+                f"a {cls.__name__} cannot be built from a bare graph: a graph "
+                f"does not carry what a {cls.__name__} needs beyond its nodes. "
+                f"Use {cls.__name__}'s own constructors, or subtree() to take "
+                f"a part of an existing one."
+            )
 
         if renumber:
             tree.renumber_nodes()
@@ -1442,8 +1462,3 @@ class Tree(GraphCore):
 
         root_value = get_node_value(root_node)
         return (root_value, tuple(child_structures))
-
-    @classmethod
-    def _from_base_tree(cls, base_tree):
-        """Create a Tree subclass instance from a base Tree."""
-        return base_tree
