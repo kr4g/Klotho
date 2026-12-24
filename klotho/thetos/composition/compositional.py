@@ -1684,7 +1684,7 @@ class CompositionalUnit(TemporalUnit):
     span : Union[int, Fraction], default=1
         Number of measures the unit spans: TemporalUnit's rule (a positive
         integer or Fraction; bool and every float refused)
-    tempus : Union[Meas, Fraction, int, float, str], default='4/4'
+    tempus : Union[Meas, Fraction, int, str], default='4/4'
         Time signature (e.g., '4/4', Meas(4,4))
     prolatio : Union[tuple, str], default='d'
         Subdivision pattern (tuple) or type ('d', 'r', 'p', 's')
@@ -1729,7 +1729,7 @@ class CompositionalUnit(TemporalUnit):
 
     def __init__(self,
                  span     : Union[int, Fraction]                   = 1,
-                 tempus   : Union[Meas, Fraction, int, float, str] = _UT_UNSET,
+                 tempus   : Union[Meas, Fraction, int, str]        = _UT_UNSET,
                  prolatio : Union[tuple, str]                      = 'd',
                  beat     : Union[None, Fraction, int, float, str] = None,
                  bpm      : Union[None, int, float]                = None,
@@ -1800,7 +1800,7 @@ class CompositionalUnit(TemporalUnit):
                   beat: Union[None, Fraction, int, float, str] = None,
                   bpm: Union[None, int, float] = None,
                   inst: Union[Instrument, None] = None,
-                  tempus: Union[Meas, Fraction, int, float, str, None] = None,
+                  tempus: Union[Meas, Fraction, int, str, None] = None,
                   span: Union[int, float, Fraction] = 1,
                   head_weight: int = 1,
                   pfields: Union[dict, list, None] = None,
