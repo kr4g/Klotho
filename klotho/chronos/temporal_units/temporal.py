@@ -54,7 +54,9 @@ from ..rhythm_trees import Meas, RhythmTree
 from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
-from klotho.chronos.utils.beat import _check_bpm
+from klotho.chronos.utils.beat import (
+    _TooManyPlaces, _beat_fraction, _check_bpm, _note_value,
+)
 
 from enum import Enum
 import pandas as pd
@@ -884,9 +886,9 @@ def _check_beat(beat, omitting="Omit beat for the default "
     """Return *beat* as a positive ``Fraction``, or refuse it by name.
     *omitting* is the caller's remedy for zero."""
     try:
-        if isinstance(beat, numbers.Integral) and not isinstance(beat, bool):
-            beat = int(beat)  # np.int64: Fraction would keep it as numerator
-        value = None if isinstance(beat, bool) else Fraction(beat)
+        value = None if isinstance(beat, bool) else _beat_fraction(beat)
+    except _TooManyPlaces:
+        raise
     except (TypeError, ValueError, ArithmeticError):
         value = None
     if value is None:
@@ -897,12 +899,14 @@ def _check_beat(beat, omitting="Omit beat for the default "
     if value == 0:
         raise ValueError(
             "beat cannot be zero -- a zero beat has no duration and "
-            f"no tempo can be inferred from it. {omitting}"
+            f"no tempo can be inferred from it. Write a note value, for "
+            f"example beat='1/4'. {omitting}"
         )
     if value < 0:
         raise ValueError(
             f"beat must be positive; got {beat!r}. A negative beat runs the "
-            f"unit backwards, which is not a passage a player could read."
+            f"unit backwards, which is not a passage a player could read. "
+            f"Write beat='{_note_value(value)}'."
         )
     return value
 

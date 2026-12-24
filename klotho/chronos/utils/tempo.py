@@ -1,6 +1,7 @@
 from typing import Union
 from fractions import Fraction
 from klotho.utils.data_structures.enums import MinMaxEnum
+from .beat import _beat_fraction
 
 __all__ = [
     'TEMPO',
@@ -150,8 +151,8 @@ def metric_modulation(current_tempo:float, current_beat_value:Union[Fraction,str
     >>> metric_modulation(120, '1/4', '1/8')
     240.0
     """
-    current_beat_value = Fraction(current_beat_value)
-    new_beat_value = Fraction(new_beat_value)
+    current_beat_value = _beat_fraction(current_beat_value, 'current_beat_value')
+    new_beat_value = _beat_fraction(new_beat_value, 'new_beat_value')
     # The invariant is the grid, expressed as the whole note's duration:
     # one beat of value b lasts 60/T seconds and lasts W*b, so W = 60/(T*b).
     # Both steps DIVIDE by the beat value; multiplying inverted the result
@@ -185,7 +186,7 @@ def tempo_for_duration(metric_ratio: Union[Fraction, str, float], reference_beat
     120.0
     """
     metric_ratio = Fraction(metric_ratio)
-    reference_beat = Fraction(reference_beat)
+    reference_beat = _beat_fraction(reference_beat, 'reference_beat')
     
     beats_in_metric = metric_ratio / reference_beat
     bpm = float(beats_in_metric * 60 / duration)

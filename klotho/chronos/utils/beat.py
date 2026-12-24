@@ -32,6 +32,43 @@ def cycles_to_frequency(cycles: Union[int, float], duration: float) -> float:
     """
     return cycles / duration
 
+def _beat_fraction(beat, name='beat') -> Fraction:
+    """Read a note value; a decimal is the decimal that was written.
+
+    ``0.1`` is ``1/10`` and not the binary number nearest to it. A decimal
+    of more than six places is the result of a division (``1/3``), not a
+    note value anybody wrote, and is refused with the fraction to write.
+    Raises what ``Fraction`` raises for anything that is no number.
+    """
+    if isinstance(beat, numbers.Integral):
+        return Fraction(int(beat))  # np.int64 would stay as the numerator
+    if isinstance(beat, numbers.Rational):
+        return Fraction(beat)
+    if isinstance(beat, (float, numbers.Real)):  # numpy floats included
+        value = Fraction(str(beat))
+    else:
+        value = Fraction(beat)
+        if isinstance(beat, str) and '/' in beat:
+            return value
+    if (value * 10 ** 6).denominator != 1:
+        raise _TooManyPlaces(
+            f"{name}={beat!r} has more than six decimal places, so it is no "
+            f"note value anybody wrote. Write the fraction: "
+            f"{name}='{_note_value(value)}'."
+        )
+    return value
+
+
+class _TooManyPlaces(ValueError):
+    """A decimal too long to be a note value; its message is complete."""
+
+
+def _note_value(value: Fraction) -> str:
+    """The positive note value to suggest in place of *value*."""
+    near = abs(value).limit_denominator(1000) or abs(value)
+    return f"{near.numerator}/{near.denominator}"
+
+
 def _check_bpm(bpm, omitting="Omit bpm for the default (60)."):
     """Return *bpm* as a positive, finite real number, or refuse it by name.
 
@@ -152,8 +189,8 @@ def _parse_beat_ratio(beat_ratio) -> Fraction:
     except KeyError:
         pass
     except TypeError:
-        return Fraction(beat_ratio)
-    value = Fraction(beat_ratio)
+        return _beat_fraction(beat_ratio, 'beat_ratio')
+    value = _beat_fraction(beat_ratio, 'beat_ratio')
     if len(_BEAT_RATIO_CACHE) >= _PARSE_CACHE_MAX:
         _BEAT_RATIO_CACHE.clear()
     _BEAT_RATIO_CACHE[beat_ratio] = value
