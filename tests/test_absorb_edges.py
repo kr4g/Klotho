@@ -35,9 +35,11 @@ door, in both this module and as a net for the next person to touch this.
 
 import copy
 import warnings
+from fractions import Fraction
 
 import pytest
 
+from klotho.chronos.temporal_units.algorithms import modulate_tempo
 from klotho.dynatos.envelopes import Envelope
 from klotho.thetos import CompositionalUnit as UC
 
@@ -550,3 +552,138 @@ def test_a_slurred_note_split_and_emptied_again_is_still_slurred():
     uc.apply_slur([b, c, d])
     uc._rt.remove_subtree(uc._rt.add_child(d, proportion=1))
     assert _members(uc) == {0: (b, c, d)}
+
+
+class TestANoteLeftOutInsideAGroupThatGrew:
+    """The nearest note that grew decides what a new one belongs to."""
+
+    @staticmethod
+    def _uc():
+        uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60, pfields={'amp': 0.5})
+        a, b, c, d = uc._rt.leaf_nodes
+        return uc, a, b, c
+
+    def test_a_slur(self):
+        uc, a, b, c = self._uc()
+        uc.apply_slur([a, b])
+        uc.subdivide(b, (1, 1, 1))
+        x, w, y = uc._rt.successors(b)
+        uc.make_rest(y)
+        uc.make_sounding(y)
+        uc.apply_slur([y, c])
+        y1 = uc._rt.add_child(y, proportion=1)
+        assert _members(uc) == {0: (a, x, w), 1: (y1, c)}
+        assert slur_contract_violations(uc) == []
+
+    def test_an_envelope(self):
+        uc, a, b, c = self._uc()
+        uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[a, b], control=True)
+        uc.subdivide(b, (1, 1))
+        x, y = uc._rt.successors(b)
+        uc.set_instrument(y, 'kl_saw')                       # cuts it: y has its own piece
+        (piece,) = [i for i, d in uc._control_envelopes.items() if d['leaf_subset'] == (y,)]
+        uc.remove_envelope(piece)
+        uc.set_pfields(y, amp=0.05)
+        y1 = uc._rt.add_child(y, proportion=1)
+        assert uc.get_pfield(y1, 'amp') == 0.05
+
+
+class TestTwoEnvelopesNeverHoldOneNote:
+    """``apply_envelope`` refuses to draw it, so no edit may bring it about."""
+
+    @staticmethod
+    def _held_twice(uc):
+        got = [n for e in uc.resolved_control_envelopes() for n in e['target_nodes']]
+        return sorted({n for n in got if got.count(n) > 1})
+
+    def _two(self, prolatio, first, second):
+        uc = UC(tempus='4/4', prolatio=prolatio, beat='1/4', bpm=60)
+        n = uc._rt.leaf_nodes
+        uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[n[i] for i in first], control=True)
+        uc.apply_envelope(Envelope([.2, .3]), 'amp', node=[n[i] for i in second], control=True)
+        return uc, n
+
+    def test_a_rest_between_a_note_and_its_tie(self):
+        uc, (a, b, tail, d) = self._two((1, 1, 1.0, 1), (0, 1), (2, 3))
+        uc._rt.insert_child(uc._rt.root, 2, proportion=-1)
+        assert self._held_twice(uc) == []
+        assert [e.pfields.get('amp') for e in uc][3] == 0.2
+
+    @pytest.mark.parametrize('door', [lambda uc: uc, lambda uc: uc._rt], ids=['unit', 'tree'])
+    @pytest.mark.parametrize('prolatio', [(1, 1, 1, 1), ((2, (1, 1)), 1, 1)], ids=['notes', 'a group'])
+    def test_a_silent_note_belongs_to_the_one_drawn_last(self, door, prolatio):
+        uc = UC(tempus='4/4', prolatio=prolatio, beat='1/4', bpm=60)
+        a, b, c, d = uc._rt.leaf_nodes
+        uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[a, b], control=True)
+        door(uc).make_rest(b)
+        uc.apply_envelope(Envelope([.8, .9]), 'amp', node=[b, c], control=True)
+        door(uc).make_sounding(b)
+        uc.subdivide(a, (1, 1))
+        assert self._held_twice(uc) == []
+        assert uc.get_pfield(b, 'amp') == 0.8
+
+    def test_a_note_moved_into_a_group_another_one_was_drawn_on(self):
+        uc = UC(tempus='4/4', prolatio=((2, (1, 1)), 1, 1), beat='1/4', bpm=60)
+        a, b, c, d = uc._rt.leaf_nodes
+        group = uc._rt.parent(a)
+        uc.apply_envelope(Envelope([0., 1.]), 'amp', node=group, control=True)
+        uc.apply_envelope(Envelope([.2, .3]), 'amp', node=[c, d], control=True)
+        uc._rt.move_subtree(c, group)
+        assert self._held_twice(uc) == []
+        assert uc.get_pfield(c, 'amp') <= 0.3
+
+    def test_a_note_moved_into_a_group_another_one_grew(self):
+        uc, (a, b, c, d) = self._two((1, 1, 1, 1), (0, 1), (2, 3))
+        uc._rt.add_child(b, proportion=1)
+        uc._rt.move_subtree(c, b)
+        assert self._held_twice(uc) == []
+
+
+class TestTheRecordGoesWithTheOverlay:
+
+    def test_to_the_piece_a_rest_cuts_off(self):
+        """One child under d, a rest before c, then a second child; or the rest first."""
+        arcs = []
+        for rest_at in (0, 1):
+            uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60)
+            uc.apply_slur(node=uc._rt.root)
+            for step in range(3):
+                last = list(uc._rt.successors(uc._rt.root))[-1]
+                if step == rest_at:
+                    uc._rt.insert_child(uc._rt.root, 2, proportion=-1)
+                else:
+                    uc._rt.add_child(last, proportion=1)
+            order = uc._rt.leaf_nodes
+            arcs.append(sorted(tuple(order.index(n) for n in m) for m in _members(uc).values()))
+        assert arcs == [[(0, 1), (3, 4, 5)]] * 2
+
+    def test_to_the_piece_another_voice_cuts_off(self):
+        uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60)
+        a, b, c, d = uc._rt.leaf_nodes
+        uc.apply_envelope(Envelope([0., 1.]), 'amp', node=[a, b, c], control=True)
+        uc._rt.add_child(c, proportion=1)
+        uc._rt.set_instrument(c, 'kl_saw')
+        new = uc._rt.add_child(c, proportion=1)
+        assert uc.get_pfield(new, 'amp') == pytest.approx(5 / 6)
+
+    def test_two_notes_added_in_one_edit(self):
+        from klotho.chronos import RhythmTree
+        for more in ((), (3,)):
+            uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60)
+            n = uc._rt.leaf_nodes
+            uc.apply_slur([n[1], n[2], *(n[i] for i in more)])
+            uc._rt.add_child(n[2], proportion=1)
+            uc._rt.add_subtree(n[2], RhythmTree(subdivisions=(1, 1)))
+            assert _members(uc) == {0: (n[1], *uc._rt.subtree_leaves(n[2]), *(n[i] for i in more))}
+
+    @pytest.mark.parametrize('dup', [lambda uc: uc * Fraction(1, 1), lambda uc: uc._copy_rebuild(),
+                                     lambda uc: modulate_tempo(uc, '1/4', 90)], ids=['scaled', 'rebuilt', 'tempo'])
+    def test_to_a_rebuilt_copy(self, dup):
+        uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1), beat='1/4', bpm=60)
+        n = uc._rt.leaf_nodes
+        uc.apply_slur([n[1], n[2]])
+        uc._rt.add_child(n[2], proportion=1)
+        twin = dup(uc)
+        group = twin._rt.successors(twin._rt.root)[2]
+        twin._rt.add_child(group, proportion=1)
+        assert len(_members(twin)[0]) == 3

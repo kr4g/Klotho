@@ -1484,6 +1484,7 @@ def modulate_tempo(ut: Union[TemporalUnit, 'CompositionalUnit'], beat: Union[Fra
             getattr(new_cu, '_next_envelope_split_group', 0),
             getattr(ut, '_next_envelope_split_group', 0))
         new_cu._next_envelope_id = ut._next_envelope_id
+        ut._give_growth_to(new_cu, ut._mirror_target_map(True))
         # The modulation scales the unit AS IT IS: see TemporalUnit._scaled.
         # Draws already made by a stochastic Bind are part of the music being
         # modulated, not something to re-roll.
@@ -1555,6 +1556,7 @@ def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tem
             getattr(new_cu, '_next_envelope_split_group', 0),
             getattr(ut, '_next_envelope_split_group', 0))
         new_cu._next_envelope_id = ut._next_envelope_id
+        ut._give_growth_to(new_cu, ut._mirror_target_map(True))
         # The modulation scales the unit AS IT IS: see TemporalUnit._scaled.
         # Draws already made by a stochastic Bind are part of the music being
         # modulated, not something to re-roll.

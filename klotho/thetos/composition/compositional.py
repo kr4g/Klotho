@@ -2301,7 +2301,8 @@ class CompositionalUnit(TemporalUnit):
         The same recipe then copies the slur specs, envelope anchors and
         memoized Bind draws, which are keyed by node id too -- so the
         correspondence is published on the source for :meth:`_copy_slur_specs`,
-        :meth:`_copy_control_envelopes` and :meth:`_copy_bind_memo` to follow.
+        :meth:`_copy_control_envelopes`, :meth:`_give_growth_to` and
+        :meth:`_copy_bind_memo` to follow.
         """
         src = source_uc._rt
         dst = self._rt
@@ -3172,6 +3173,20 @@ class CompositionalUnit(TemporalUnit):
         memo[env_id] = (key, leaves)
         return leaves
 
+    def _release_rests_to_a_new_envelope(self, new_pfields, selected):
+        """A rest may lie under two control envelopes; the later one gets it.
+
+        Left with both, the note would be driven by two of them as soon as it
+        sounds again.
+        """
+        for desc in self._control_envelopes.values():
+            if not set(new_pfields).intersection(desc["pfields"]):
+                continue
+            under = (desc["leaf_subset"] if desc["leaf_subset"] is not None
+                     else self._rt.subtree_leaves(desc["anchor_node"]))
+            if self._leaf_subset_intersects(under, selected):
+                desc["leaf_subset"] = self._leaf_subset_subtract(under, selected)
+
     def _check_envelope_overlap(self, new_pfields, new_leaves):
         new_pf_set = set(new_pfields)
         new_leaf_set = set(new_leaves)
@@ -3475,6 +3490,7 @@ class CompositionalUnit(TemporalUnit):
         leaf_subset = None if set(selected) == all_anchor_leaves else tuple(selected)
 
         self._check_envelope_overlap(pfields_list, sounding)
+        self._release_rests_to_a_new_envelope(pfields_list, selected)
 
         # An envelope splits at an instrument change, exactly as a slur does
         # (Ryan, 2026-08-31) -- but it keeps its OWN constraints. There is no
@@ -4124,6 +4140,7 @@ class CompositionalUnit(TemporalUnit):
             else:
                 new_id = next_id
                 next_id += 1
+                self._share_growth(('slur', slur_id), ('slur', new_id))
             rebuilt[new_id] = {
                 'leaf_nodes': tuple(segment),
                 'leaf_set': set(segment),
@@ -4213,6 +4230,7 @@ class CompositionalUnit(TemporalUnit):
             new_id = env_id if run is runs[0] else self._next_envelope_id
             if run is not runs[0]:
                 self._next_envelope_id += 1
+                self._share_growth(('envelope', env_id), ('envelope', new_id))
             self._control_envelopes[new_id] = {
                 **desc,
                 "leaf_subset": tuple(run),
@@ -4342,12 +4360,19 @@ class CompositionalUnit(TemporalUnit):
         announcement gate is for.)
         """
         leaves, heads = self._surface_before
-        self._surface_before = (
-            {mapping[n] for n in leaves if n in mapping},
-            {mapping[n]: mapping[h] for n, h in heads.items()
-             if n in mapping and h in mapping})
+        leaves = {mapping[n] for n in leaves if n in mapping}
         self._grew_under = {mapping[n]: overlays for n, overlays
                             in self._grew_under.items() if n in mapping}
+        # A note that has just grown is entered whatever it was under, so that
+        # what grows in one that was left out is not looked for further up.
+        # Its overlays add themselves below.
+        for grown in [n for n in leaves if self._rt.out_degree(n)]:
+            leaves.discard(grown)
+            self._grew_under[grown] = frozenset()
+        self._surface_before = (
+            leaves,
+            {mapping[n]: mapping[h] for n, h in heads.items()
+             if n in mapping and h in mapping})
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
         self._remap_control_envelopes(mapping)
@@ -4381,15 +4406,28 @@ class CompositionalUnit(TemporalUnit):
     #: For a unit saved before this was kept: every note counts as new.
     _surface_before = (frozenset(), {})
 
-    #: ``{group: {overlay, ...}}`` for every group that was a single note under
-    #: a slur ``('slur', id)`` or an envelope ``('envelope', id)`` when it
-    #: grew. The overlay was drawn over that note whole, so whatever else
-    #: grows there is under it too, at the edges as well.
+    #: ``{group: {overlay, ...}}`` for every group that was a single note when
+    #: it grew: the slurs ``('slur', id)`` and envelopes ``('envelope', id)``
+    #: it was under, perhaps none. An overlay was drawn over that note whole,
+    #: so whatever else grows there is under it too, at the edges as well.
     _grew_under = {}
 
     def _record_growth(self, group, overlay):
-        self._grew_under = {**self._grew_under, group:
-                            self._grew_under.get(group, frozenset()) | {overlay}}
+        self._grew_under[group] = (
+            self._grew_under.get(group, frozenset()) | {overlay})
+
+    def _share_growth(self, overlay, piece):
+        """*piece* was cut from *overlay* and inherits what is known of it."""
+        self._grew_under = {
+            n: overlays | {piece} if overlay in overlays else overlays
+            for n, overlays in self._grew_under.items()}
+
+    def _give_growth_to(self, other, mapping=None):
+        """Hand *other*, a copy whose slurs and envelopes kept their ids."""
+        other._grew_under = {
+            n if mapping is None else mapping[n]: overlays
+            for n, overlays in self._grew_under.items()
+            if mapping is None or n in mapping}
 
     def _read_surface(self):
         """The leaves, and the head of every tie continuation among them."""
@@ -4555,6 +4593,7 @@ class CompositionalUnit(TemporalUnit):
                 else:
                     new_id = next_id
                     next_id += 1
+                    self._share_growth(('slur', slur_id), ('slur', new_id))
                 rebuilt[new_id] = {
                     'leaf_nodes': tuple(segment),
                     'leaf_set': set(segment),
@@ -4743,7 +4782,8 @@ class CompositionalUnit(TemporalUnit):
         # member lands before ``low`` and under the last after ``high``, so
         # stepwise edge growth keeps only the first child of what the member
         # grew and the legato releases early. That is a real defect and it is
-        # filed (ABSORB-1), with its pins marked xfail rather than deleted.
+        # opened below for the groups that grew from a member, and for no
+        # other (ABSORB-1).
         #
         # It was fixed here by also admitting a candidate whose parent was
         # "a node the arc reaches into without lying wholly within"
@@ -4780,6 +4820,7 @@ class CompositionalUnit(TemporalUnit):
         # (ABSORB-1): three notes added one by one under a slurred note are
         # what that note became, wherever in the arc it stood.
         newcomers = []
+        new = eligible - tails - covered
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
         # positional window was really paying for.
@@ -4801,20 +4842,26 @@ class CompositionalUnit(TemporalUnit):
             if leaf in groups or (leaf in tails and leaf not in head_of):
                 newcomers.append(leaf)
                 continue
-            if not low < i < high:
-                while parent is not None and parent not in groups:
-                    parent = self._rt.parent(parent)
-                if parent is None:
-                    continue
+            # The nearest note that grew decides, not one further out.
+            grown = parent
+            while grown is not None and grown not in self._grew_under:
+                grown = self._rt.parent(grown)
+            if grown in groups:
+                parent = grown
+            elif not low < i < high:
+                continue
             siblings = sounding_under.get(parent)
             if siblings is None:
                 siblings = [n for n in self._rt.subtree_leaves(parent)
                             if self._rt[n].get('proportion', 1) >= 0]
                 sounding_under[parent] = siblings
             others = [n for n in siblings if n != leaf]
-            if not others:
+            if not others and parent not in groups:
                 continue
+            # Notes that came in the same edit do not keep each other out of
+            # a group that is the overlay's own.
             if all(n in covered or head_of.get(n) in covered
+                   or (parent in groups and n in new)
                    for n in others):
                 newcomers.append(leaf)
         return current + newcomers
@@ -4872,8 +4919,24 @@ class CompositionalUnit(TemporalUnit):
         if not self._control_envelopes:
             return
         leaf_index = {leaf: i for i, leaf in enumerate(self._rt.leaf_nodes)}
+        # Two of them may not drive one field of one note (``apply_envelope``
+        # refuses to draw that), so neither may take a note the other holds.
+        held = {}
+        for env_id, desc in self._control_envelopes.items():
+            for n in (desc["leaf_subset"] if desc["leaf_subset"] is not None
+                      else desc.get("baked_leaves") or ()):
+                target = mapping.get(n)
+                for leaf in (() if target is None else
+                             (target,) if target in leaf_index else
+                             self._rt.subtree_leaves(target)):
+                    held.setdefault(leaf, []).append((env_id, desc["pfields"]))
         touched = []
         for env_id, desc in list(self._control_envelopes.items()):
+            def free(n):
+                return not any(
+                    other != env_id and set(names) & set(desc["pfields"])
+                    for other, names in held.get(n, ()))
+
             anchor = mapping.get(desc["anchor_node"])
             if anchor is None:
                 warnings.warn(
@@ -4931,6 +4994,13 @@ class CompositionalUnit(TemporalUnit):
                 # anchor-based: targets are re-derived from the subtree on
                 # every resolve, so membership needs no repair -- but the
                 # BAKED values do, and only the UC verbs used to rebake them
+                # ...except that a note another envelope holds, moved in
+                # under this anchor, stays with that one.
+                under = self._rt.subtree_leaves(anchor)
+                kept = [n for n in under if free(n)
+                        or n in (desc["baked_leaves"] or ())]
+                if len(kept) < len(under):
+                    desc["leaf_subset"] = tuple(kept)
                 touched.append(desc)
                 continue
             moved, seen = [], set()
@@ -4942,7 +5012,7 @@ class CompositionalUnit(TemporalUnit):
                     grown = (target,)
                 else:
                     self._record_growth(target, ('envelope', env_id))
-                    grown = self._rt.subtree_leaves(target)
+                    grown = filter(free, self._rt.subtree_leaves(target))
                 for g in grown:
                     if g in leaf_index and g not in seen:
                         seen.add(g)
@@ -4990,11 +5060,13 @@ class CompositionalUnit(TemporalUnit):
             # a split into (1, 5) and (3, 4) would bake, since a split's curve
             # windows come from the same onsets; the gap keeps the one handle
             # ``apply_envelope`` returned naming the whole gesture.
+            own = set(moved)
             moved = self._absorb_leaves_grown_inside(
                 moved, leaf_index,
                 eligible=self._growth_eligible(
                     mapping[n] for n in desc["leaf_subset"] if n in mapping),
                 overlay=('envelope', env_id))
+            moved = [n for n in moved if n in own or free(n)]
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
             moved.sort(key=leaf_index.__getitem__)
@@ -5767,7 +5839,7 @@ class CompositionalUnit(TemporalUnit):
         c._bind_active = set()
         c._type = self._type
         c._rt = self._rt.structural_clone()
-        c._grew_under = self._grew_under
+        self._give_growth_to(c)
         c._real_times = {}
         c._beat = self._beat
         c._bpm = self._bpm
@@ -5957,6 +6029,7 @@ class CompositionalUnit(TemporalUnit):
                 **({"split_group": desc["split_group"]}
                    if desc.get("split_group") is not None else {}),
             }
+        self._give_growth_to(c, old_to_new_mapping)
         c._next_envelope_id = self._next_envelope_id
         c._next_envelope_split_group = self._next_envelope_split_group
 
