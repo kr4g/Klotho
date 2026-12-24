@@ -260,9 +260,9 @@ ht = HarmonicTree(
 
 | Key | Mutable? | Description |
 |---|---|---|
-| `factor` | **Yes** | The node's multiplicative factor |
+| `factor` | **Yes** | The node's multiplicative factor: a finite number other than 0, positive if an equave is set |
 | `harmonic` | No (derived) | Product of factors root → node |
-| `multiple` | No (derived) | Absolute harmonic number |
+| `multiple` | No (derived) | The node's own factor, with a negative `-n` read as `1/n` |
 | `ratio` | No (derived) | Equave-reduced ratio (if equave set) |
 
 Only `factor` is writable; writes go through the layer-validated
@@ -275,7 +275,7 @@ with the changed node as scope.
 
 1. Walk the tree root → leaves.
 2. Each node's `harmonic = parent.harmonic × node.factor`.
-3. `multiple = harmonic` (absolute partial number).
+3. `multiple = factor`, or `1/n` for a negative factor `-n`.
 4. If `equave` is set, `ratio = reduce_interval(harmonic, equave, span)`.
 
 Leaf-level results are exposed as the `harmonics` and `ratios`

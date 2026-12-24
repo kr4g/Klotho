@@ -1,6 +1,8 @@
 from klotho.utils.data_structures.enums import DirectValueEnumMeta, Enum
 from collections import namedtuple
 import math
+import numbers
+import re
 import numpy as np
 from enum import member
 
@@ -156,6 +158,41 @@ def freq_to_pitchclass(freq: float, cent_round: int = 4) -> namedtuple:
     
     return result(pitch_label, octave, round(cents_diff, cent_round))
 
+_NATURAL_SEMITONES = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
+_PITCH_CLASS_NAME = re.compile(r'([A-G])(#{0,2}|b{0,2})')
+
+def _semitones_above_c(pitchclass) -> int:
+    """Semitones from the C of the same octave number to *pitchclass*.
+
+    Below 0 for ``Cb`` and above 11 for ``B#``: the octave number belongs to
+    the letter, so ``Cb4`` is the note below ``C4``.
+    """
+    match = (_PITCH_CLASS_NAME.fullmatch(pitchclass)
+             if isinstance(pitchclass, str) else None)
+    if match is not None:
+        letter, accidental = match.groups()
+        return (_NATURAL_SEMITONES[letter]
+                + accidental.count('#') - accidental.count('b'))
+    if isinstance(pitchclass, numbers.Real) and not isinstance(pitchclass, bool):
+        raise ValueError(
+            f"Invalid pitch class: {pitchclass} is a number, and a pitch name "
+            f"is text such as 'C4'. For a MIDI note number use "
+            f"Pitch.from_midi({pitchclass}); for a frequency in hertz use "
+            f"Pitch.from_freq({pitchclass})."
+        )
+    if isinstance(pitchclass, str):
+        fixed = pitchclass[:1].upper() + pitchclass[1:]
+        if fixed != pitchclass and _PITCH_CLASS_NAME.fullmatch(fixed):
+            raise ValueError(
+                f"Invalid pitch class: {pitchclass!r}. Note letters are upper "
+                f"case, because a lower-case b is a flat: write {fixed!r}."
+            )
+    raise ValueError(
+        f"Invalid pitch class: {pitchclass!r}. Write a letter A to G in upper "
+        f"case, then up to two sharps '#' or two flats 'b': 'C', 'F#', 'Bb', "
+        f"'E#', 'Cb', 'C##', 'Dbb'."
+    )
+
 def pitchclass_to_freq(pitchclass: str, octave: int = 4, cent_offset: float = 0.0, hz_round: int = 4, A4_Hz=A4_Hz, A4_MIDI=A4_MIDI):
     """
     Convert a pitch class name to a frequency in Hertz.
@@ -163,9 +200,12 @@ def pitchclass_to_freq(pitchclass: str, octave: int = 4, cent_offset: float = 0.
     Parameters
     ----------
     pitchclass : str
-        Pitch class name (e.g., ``"C"``, ``"F#"``, ``"Bb"``).
+        Pitch class name: a letter ``A`` to ``G`` in upper case with up to
+        two sharps or two flats (e.g., ``"C"``, ``"F#"``, ``"Bb"``, ``"E#"``,
+        ``"Dbb"``).
     octave : int, optional
-        Octave number. Default is 4.
+        Octave number of the letter, whatever its accidentals: ``Cb`` in
+        octave 4 is the note below C4. Default is 4.
     cent_offset : float, optional
         Microtonal offset in cents. Default is 0.0.
     hz_round : int, optional
@@ -179,18 +219,13 @@ def pitchclass_to_freq(pitchclass: str, octave: int = 4, cent_offset: float = 0.
     -------
     float
         The frequency in Hertz.
+
+    Raises
+    ------
+    ValueError
+        If *pitchclass* is not such a name. The message says how to write it.
     """
-    # Try both sharp and flat notations
-    SHARP_LABELS = PITCH_CLASSES.N_TET_12.names.as_sharps
-    FLAT_LABELS = PITCH_CLASSES.N_TET_12.names.as_flats
-    
-    try:
-        note_index = SHARP_LABELS.index(pitchclass)
-    except ValueError:
-        try:
-            note_index = FLAT_LABELS.index(pitchclass)
-        except ValueError:
-            raise ValueError(f"Invalid pitch class: {pitchclass}")
+    note_index = _semitones_above_c(pitchclass)
 
     midi = note_index + (octave + 1) * 12
     midi = midi - A4_MIDI
