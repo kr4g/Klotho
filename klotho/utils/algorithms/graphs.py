@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import List, Callable, Optional
 from ...topos.graphs import Graph
 from .._rng import _coerce_rng
@@ -29,7 +30,7 @@ def _edge_weight(G, u, v, key='weight', default=1.0):
     if not G.has_edge(u, v):
         return default
     data = G.edges[(u, v)]
-    if not isinstance(data, dict):
+    if not isinstance(data, Mapping):  # the edge view is a read-only mappingproxy
         return default
     return data.get(key, default)
 

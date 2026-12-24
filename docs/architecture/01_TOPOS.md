@@ -115,7 +115,7 @@ classDiagram
         +__iter__()
         +__len__()
         +__call__(data=False)
-        +__getitem__(edge) dict
+        +__getitem__(edge) MappingProxyType
     }
 
     GraphCore <|-- Graph
@@ -167,12 +167,26 @@ from klotho.topos.graphs import complete_graph
 g = complete_graph(5)          # a mutable Graph
 ```
 
-### Node-Data Access Is Read-Only
+### Payload Access Is Read-Only
 
-`graph.nodes[n]` and `graph[n]` return a `MappingProxyType` — direct
-writes like `graph.nodes[n]['key'] = value` raise `TypeError`.  All
-node-data mutation goes through the sanctioned methods
-(`set_node_data`, `update_node_data`, `replace_node_data`).
+Every public read of a node or edge payload returns a `MappingProxyType`:
+`graph.nodes[n]`, `graph[n]`, `graph.nodes(data=True)`,
+`graph.nodes_with_data()`, `graph.edges[u, v]` and
+`graph.edges(data=True)`.  Direct writes like
+`graph.nodes[n]['key'] = value` raise `TypeError`.  Test for a payload
+with `collections.abc.Mapping`, not `dict`; call `dict(payload)` for a
+copy you can change (or pickle, or hand to `json`).
+
+Node-data mutation goes through the sanctioned methods
+(`set_node_data`, `update_node_data`, `replace_node_data`).  There is no
+edge-data setter: remove the edge and add it again.  `add_edge` on a pair
+that already has an edge adds a second, parallel edge.
+
+### Directed-Only Questions
+
+`descendants`, `ancestors` and `topological_sort` follow edge direction,
+so they raise `TypeError` on an undirected graph (every lattice).  A node
+that is not in a directed graph reaches nothing: the answer is `()`.
 
 ### Cache Invalidation
 
