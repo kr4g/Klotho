@@ -471,9 +471,29 @@ class RhythmTree(Tree):
         Returns
         -------
         RhythmTree
+
+        Raises
+        ------
+        TypeError
+            If *tree* is not a ``Tree``.
+        ValueError
+            If its root has no ``'metric_duration'``: a plain ``Tree`` or a
+            ``HarmonicTree`` has no time signature to read.
         """
         if isinstance(tree, RhythmTree):
             meas = tree._written_meas(tree.root)
+        elif not isinstance(tree, Tree):
+            raise TypeError(
+                f"from_tree takes a Tree; got {type(tree).__name__}. Write "
+                f"proportions as RhythmTree(meas='4/4', subdivisions=(1, 1))."
+            )
+        elif 'metric_duration' not in tree[tree.root]:
+            raise ValueError(
+                f"from_tree needs a tree whose root has a 'metric_duration', "
+                f"the length of the bar; this {type(tree).__name__} has none. "
+                f"Say the bar yourself: RhythmTree(meas='4/4', "
+                f"subdivisions=tree.group.S)."
+            )
         else:
             meas = Meas(tree[tree.root]['metric_duration'])
         return cls(span = span, meas = meas, subdivisions = tree.group.S)

@@ -197,8 +197,10 @@ class UTNodeHandle:
     Handles are the canonical node-selection currency (handle-first API):
     they pair a node id with the owning unit, so structural and data
     operations can validate ownership. Obtained via ``ut.root``,
-    ``ut.leaves``, or selector subscripting; a handle compares equal only
-    to a handle for the same node of the same owner.
+    ``ut.leaves``, or selector subscripting. Two handles are equal only if
+    they name the same node of the same owner. A handle also equals its own
+    node id, whatever the owner, and hashes like it, so sets and dicts agree
+    with ``==``.
     """
 
     __slots__ = ("_owner", "_node_id")
@@ -211,7 +213,8 @@ class UTNodeHandle:
         return f"{type(self).__name__}(id={self._node_id})"
 
     def __hash__(self) -> int:
-        return hash((id(self._owner), self._node_id))
+        # The id alone: a handle equals its id, and equals must hash alike.
+        return hash(self._node_id)
 
     def __eq__(self, other):
         if isinstance(other, UTNodeHandle):
@@ -492,7 +495,8 @@ class UTNodeSelector:
         return NotImplemented
 
     def __hash__(self) -> int:
-        return hash((id(self._owner), self._ids))
+        # The ids alone: a selector equals the tuple of its ids.
+        return hash(self._ids)
 
     # --- Raw access ---
     @property

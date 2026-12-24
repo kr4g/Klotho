@@ -416,10 +416,13 @@ class TestEqualityAndHash:
         assert uc1.leaves.ids == uc2.leaves.ids
         assert uc1.leaves != uc2.leaves
 
-    def test_hash_differs_across_owners(self):
+    def test_two_owners_are_two_members_of_a_set(self):
+        # Their hashes are alike, and must be: each selector equals the tuple
+        # of its ids, so each hashes like that tuple. Equality tells them apart.
         uc1 = _uc_simple()
         uc2 = _uc_simple()
-        assert hash(uc1.leaves) != hash(uc2.leaves)
+        assert hash(uc1.leaves) == hash(uc1.leaves.ids)
+        assert len({uc1.leaves, uc2.leaves}) == 2
 
     def test_hash_equal_for_same_selector(self):
         uc = _uc_simple()

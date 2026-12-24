@@ -61,7 +61,15 @@ def _transposition_interval(interval):
             f"ratio can also be a string such as '3/2'."
         )
     else:
-        value = Fraction(interval)
+        try:
+            value = Fraction(interval)
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            error = ValueError if isinstance(interval, str) else TypeError
+            raise error(
+                f"transpose({interval!r}): {type(interval).__name__} is not "
+                f"an interval that can be read. Give a frequency ratio ('3/2', "
+                f"a Fraction, an int or ratio(1.5)) or cents (cent(700))."
+            ) from exc
     if value <= 0:
         raise ValueError(
             f"transpose({interval!r}): a transposition ratio must be positive; "

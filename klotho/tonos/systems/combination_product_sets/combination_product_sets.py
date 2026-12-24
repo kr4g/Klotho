@@ -1,3 +1,4 @@
+import numbers
 import math
 from collections import deque
 from typing import Tuple
@@ -301,6 +302,17 @@ class CombinationProductSet(ReferencePitchAware, CS):
     from klotho.tonos.pitch.pitch_collections import PitchCollection
     return PitchCollection.from_degrees(
       list(self.ratios), equave='2/1', reference_pitch=self.reference_pitch)
+
+  def _node_ratio(self, node):
+    if not isinstance(node, numbers.Integral) or node not in self:
+      some = next((c for c in self.combos if node in c),
+                  next(iter(self.combos), None))
+      raise KeyError(
+          f"{type(self).__name__}.chord takes node numbers, and there is no "
+          f"node {node!r} among the {self.number_of_nodes()} nodes. The "
+          f"factors that name a member in print are not its number: find it "
+          f"with get_node_by('combo', {some}).")
+    return super()._node_ratio(node)
 
   def get_node_by(self, attr_name, value):
     """

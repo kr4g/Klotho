@@ -1,3 +1,3 @@
 from .rhythm_pair import *
 
-__all__ = []
+__all__ = ['RhythmPair']

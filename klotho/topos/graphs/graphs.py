@@ -1,3 +1,4 @@
+import operator
 from collections.abc import Mapping
 
 import rustworkx as rx
@@ -142,9 +143,22 @@ class Graph(GraphCore):
         directed: bool = False,
         node_key: str = 'label',
     ):
-        """Create an empty graph with optional labeled nodes."""
+        """Create a graph of *n_nodes* nodes, optionally labeled, and no edges.
+
+        A graph holds at most 2**32 - 1 nodes, for a node id has 32 bits.
+        """
+        try:
+            n_nodes = operator.index(n_nodes)
+        except TypeError:
+            raise TypeError(
+                f"n_nodes must be a whole number of nodes; got "
+                f"{type(n_nodes).__name__}: {n_nodes!r}") from None
         if n_nodes < 0:
             raise ValueError("n_nodes must be >= 0")
+        if n_nodes >= 2 ** 32:
+            raise ValueError(
+                f"n_nodes must be below 2**32, the most a graph can hold; "
+                f"got {n_nodes}")
         if labels is None:
             resolved_labels = list(range(n_nodes))
         else:
