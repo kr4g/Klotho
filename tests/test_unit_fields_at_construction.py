@@ -5,12 +5,16 @@ Docket: RT-17, AF2-5 (a list of mfields; the caller's dict changed), SWX-8 (a
 Pattern of instruments), AUD-50 (a Chord as an mfield value).
 """
 
+import random
+
 import pytest
 
-from klotho.thetos import CompositionalUnit as UC
+from klotho.chronos import TemporalBlock as BT, TemporalUnit as UT
+from klotho.thetos import CompositionalUnit as UC, Ensemble
 from klotho.thetos.parameters.bind import Bind
 from klotho.tonos import Chord
 from klotho.topos import Pattern
+from klotho.topos.graphs.trees import Tree
 
 
 def _p(uc, key):
@@ -93,3 +97,53 @@ def test_a_chord_is_a_value_in_a_meta_field():
     other.set_mfields(other._rt.root, chord=chord)
     other.leaves.set_mfields(seat=lambda c: c.index)
     assert _m(other, 'chord') == [chord, chord] and _m(other, 'seat') == [0, 1]
+
+
+# --- recipes given together, and by every route ---------------------------------
+
+def _recipes(rng):
+    return dict(inst=Pattern(['kl_tri', 'kl_saw']),
+                mfields={'seat': lambda c: rng.randint(0, 99)},
+                pfields={'amp': lambda c: rng.random(), 'pan': lambda c: c.mfields.get('seat')})
+
+
+def test_recipes_together_mean_what_set_means():
+    built = UC(prolatio=(1, 1, 1), **_recipes(random.Random(5)))
+    after = UC(prolatio=(1, 1, 1))
+    later = _recipes(random.Random(5))
+    after.leaves.set(inst=later['inst'], pfields=later['pfields'], mfields=later['mfields'])
+    for key in ('amp', 'pan'):
+        assert _p(built, key) == _p(after, key)
+    assert _m(built, 'seat') == _m(after, 'seat') == _p(built, 'pan')
+    assert list(built.events['instrument']) == list(after.events['instrument'])
+
+
+def test_a_recipe_can_read_when_its_note_sounds_in_a_placed_unit():
+    block = BT([UT(tempus='8/4', bpm=60), UT(tempus='4/4', prolatio=(1, 1), bpm=60)],
+               axis=1, sort_rows=False)
+    uc = UC.from_ut(block[1], pfields={'amp': lambda c: c.real_onset, 'pan': 0.25})
+    assert _p(uc, 'amp') == [4.0, 6.0] and _p(uc, 'pan') == [0.25] * 2
+
+
+def test_a_recipe_can_read_what_the_tree_brought():
+    tree = Tree(1, (1, 1, 1))
+    for node, chord in zip(tree.leaf_nodes, 'ABC'):
+        tree.set_node_data(node, chord=chord)
+    uc = UC.from_tree(tree, pfields={'amp': lambda c: c.mfields.get('chord'), 'pan': 0.5})
+    assert _p(uc, 'amp') == ['A', 'B', 'C'] and _p(uc, 'pan') == [0.5] * 3
+
+
+@pytest.mark.parametrize('per_note', [False, True])
+def test_a_group_given_by_name_outranks_the_family_of_the_instrument(per_note):
+    ens = Ensemble(families={'a': ['kl_tri']})
+    one = ens.family['a']['kl_tri']
+    assert _m(UC(prolatio=(1, 1), inst=one), 'group') == ['a', 'a']
+    uc = UC(prolatio=(1, 1), inst=Pattern([one]) if per_note else one, mfields={'group': 'solo'})
+    assert _m(uc, 'group') == ['solo', 'solo']
+
+
+@pytest.mark.parametrize('name', ['pfields', 'mfields'])
+@pytest.mark.parametrize('nonsense', ['amp', 5])
+def test_fields_that_are_neither_values_nor_names_are_refused_by_name(name, nonsense):
+    with pytest.raises(TypeError, match=f'{name} must be a dict of values or a list of names'):
+        UC(prolatio=(1,), **{name: nonsense})
