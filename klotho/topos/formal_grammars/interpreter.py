@@ -110,6 +110,12 @@ class Interpreter:
         -------
         list
             Everything the actions emitted, in encounter order.
+
+        Raises
+        ------
+        ValueError
+            If brackets are enabled and a closing bracket has no opening one
+            before it. A branch left open at the end of the word is allowed.
         """
         state = State(self._initial_state)
         stack = []
@@ -117,7 +123,7 @@ class Interpreter:
         emit = events.append
         open_, close_ = self._brackets if self._brackets is not None else (None, None)
 
-        for symbol in word:
+        for position, symbol in enumerate(word):
             if open_ is not None and symbol == open_:
                 stack.append(state)
                 child = self._on_push(state) if self._on_push is not None else state.copy()
@@ -126,13 +132,19 @@ class Interpreter:
                 child.depth = state.depth + 1
                 state = child
             elif close_ is not None and symbol == close_:
-                if stack:
-                    parent = stack.pop()
-                    if self._on_pop is not None:
-                        parent = self._on_pop(parent)
-                        if not isinstance(parent, State):
-                            parent = State(parent, depth=max(0, state.depth - 1))
-                    state = parent
+                if not stack:
+                    raise ValueError(
+                        f"the closing bracket {symbol!r} at position {position} "
+                        f"of the word has no opening {open_!r} before it. "
+                        f"balance_brackets(word, {self._brackets!r}) drops "
+                        f"such brackets."
+                    )
+                parent = stack.pop()
+                if self._on_pop is not None:
+                    parent = self._on_pop(parent)
+                    if not isinstance(parent, State):
+                        parent = State(parent, depth=max(0, state.depth - 1))
+                state = parent
             else:
                 action = self._actions.get(symbol)
                 if action is not None:

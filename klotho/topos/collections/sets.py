@@ -3,6 +3,7 @@ from collections.abc import Set as AbstractSet
 from itertools import combinations
 import pandas as pd
 import math
+import numbers
 from fractions import Fraction
 from functools import cached_property
 from typing import List, Tuple, Set, Dict, Any, Union, Literal
@@ -18,6 +19,19 @@ __all__ = [
     'PartitionSet',
     'GenCol',
 ]
+
+
+def _whole_number(where: str, name: str, value, at_least: int = None) -> int:
+    """*value* as an ``int``, refused by name if it is not a whole number or
+    is below *at_least*. ``4.0`` and numpy integers are whole."""
+    if not isinstance(value, numbers.Real):
+        raise TypeError(f"{where} needs {name} to be a whole number, got {value!r}.")
+    if not math.isfinite(value) or value != int(value):
+        raise ValueError(f"{where} needs {name} to be a whole number, got {value!r}.")
+    if at_least is not None and value < at_least:
+        raise ValueError(f"{where} needs {name} to be at least {at_least}, got {value!r}.")
+    return int(value)
+
 
 # ------------------------------------------------------------------------------
 # Set Operations
@@ -278,7 +292,8 @@ class Operations:
         modulus : int
             The modulus for congruence testing.
         residue : int
-            The residue value to match.
+            The residue class to match; ``-2`` and ``2`` name the same class
+            modulo 4.
 
         Returns
         -------
@@ -291,7 +306,7 @@ class Operations:
         >>> Operations.congruent(numbers, 3, 1)  # Numbers ≡ 1 (mod 3)
         {1, 4, 7}
         """
-        return {s for s in S if s % modulus == residue}
+        return {s for s in S if s % modulus == residue % modulus}
 
     @staticmethod
     def intervals(S: set) -> set:
@@ -323,8 +338,9 @@ class Operations:
         Compute the interval vector of a set of pitches.
 
         The interval vector represents the number of occurrences of each interval 
-        between pitches in a set. Intervals larger than half the modulus are 
-        inverted to their complements.
+        between the pitch classes of a set. Pitches are first reduced modulo
+        *modulus*, so a pitch and its octave count once. Intervals larger than
+        half the modulus are inverted to their complements.
 
         Parameters
         ----------
@@ -338,17 +354,24 @@ class Operations:
         numpy.ndarray
             An array representing the interval vector with length modulus//2.
 
+        Raises
+        ------
+        ValueError
+            If *modulus* is below 1, or a pitch is not a whole number.
+
         Examples
         --------
         >>> chord = {0, 4, 7}  # C major triad
         >>> Operations.interval_vector(chord, 12)
         array([0, 0, 1, 1, 1, 0])
         """
-        pitches = sorted(set1)
+        modulus = _whole_number('interval_vector', 'modulus', modulus, at_least=1)
+        pitches = sorted({_whole_number('interval_vector', 'each pitch', p) % modulus
+                          for p in set1})
         intervals = np.zeros(modulus // 2, dtype=int)
 
         for pitch1, pitch2 in combinations(pitches, 2):
-            interval = abs(pitch2 - pitch1)
+            interval = pitch2 - pitch1
             interval = min(interval, modulus - interval)
             intervals[interval - 1] += 1
 
@@ -375,11 +398,13 @@ class Sieve:
     Parameters
     ----------
     modulus : int, optional
-        The step size of the arithmetic progression (default is 1).
+        The step size of the arithmetic progression, at least 1 (default
+        is 1).
     residue : int, optional
-        The starting value of the progression (default is 0).
+        The residue class (default is 0). Any member names the class:
+        ``-2``, ``2`` and ``6`` are the same sieve modulo 4.
     N : int, optional
-        The upper bound for generated values (default is 255).
+        The upper bound for generated values, included (default is 255).
 
     Attributes
     ----------
@@ -390,7 +415,7 @@ class Sieve:
     period : int
         The modulus (step size) of the sieve.
     r : int
-        The residue (starting value) of the sieve.
+        The residue of the sieve, from 0 to ``period - 1``.
     congr : set
         Values congruent to the residue modulo the period.
     compl : set
@@ -422,12 +447,20 @@ class Sieve:
         Parameters
         ----------
         modulus : int, optional
-            The step size of the arithmetic progression (default is 1).
+            The step size of the arithmetic progression, at least 1 (default
+            is 1).
         residue : int, optional
-            The starting value of the progression (default is 0).
+            The residue class (default is 0), reduced modulo *modulus*.
         N : int, optional
-            The upper bound for generated values (default is 255).
+            The upper bound for generated values, included (default is 255).
+
+        Raises
+        ------
+        ValueError
+            If *modulus* is below 1, or either number is not whole.
         """
+        modulus = _whole_number('Sieve', 'modulus', modulus, at_least=1)
+        residue = _whole_number('Sieve', 'residue', residue) % modulus
         self.__S = set(np.arange(residue, N + 1, modulus))
         self.__N = N
         self.__modulus = modulus
@@ -477,7 +510,8 @@ class Sieve:
         Returns
         -------
         int
-            The starting value of the arithmetic progression.
+            The smallest member of the class that is not negative, from 0 to
+            ``period - 1``.
         """
         return self._residue
 
@@ -1070,9 +1104,11 @@ class PartitionSet:
     Parameters
     ----------
     n : int
-        The integer to partition.
+        The integer to partition, at least 1.
     k : int
-        The number of parts in each partition.
+        The number of parts in each partition, at least 1. With ``k`` above
+        ``n`` there are no partitions: ``partitions`` is ``()`` and ``data``
+        has no rows.
 
     Attributes
     ----------
@@ -1106,9 +1142,14 @@ class PartitionSet:
             The integer to partition.
         k : int
             The number of parts in each partition.
+
+        Raises
+        ------
+        ValueError
+            If *n* or *k* is below 1, or not a whole number.
         """
-        self._n = n
-        self._k = k
+        self._n = _whole_number('PartitionSet', 'n', n, at_least=1)
+        self._k = _whole_number('PartitionSet', 'k', k, at_least=1)
         self._data = self._generate_partitions()
     
     def _generate_partitions(self) -> pd.DataFrame:
@@ -1145,7 +1186,11 @@ class PartitionSet:
                     results.extend(backtrack(remaining - x, k - 1, x, current + (x,)))
             return results
                     
-        return pd.DataFrame(backtrack(self._n, self._k, self._n, ()))
+        # The columns are named and typed here so that an empty answer has
+        # them too.
+        columns = {'partition': object, 'unique_count': int, 'span': int, 'variance': float}
+        rows = backtrack(self._n, self._k, self._n, ())
+        return pd.DataFrame(rows, columns=list(columns)).astype(columns)
     
     @property
     def data(self):

@@ -75,8 +75,7 @@ class Norg:
         """
         if start == 0 and step == 1:
             p = np.empty(size, dtype=int)
-            p[0] = 0
-            p[1] = 1
+            p[:2] = [0, 1][:size]
             for i in range(1, (size - 1) // 2 + 1):
                 delta = p[i] - p[i - 1]
                 if 2 * i < size:
@@ -84,7 +83,7 @@ class Norg:
                 if 2 * i + 1 < size:
                     p[2 * i + 1] = p[2 * i - 1] + delta
             return p
-        return np.array([Norg.inf_num(start + step * i) for i in range(size)])
+        return np.array([Norg.inf_num(start + step * i) for i in range(size)], dtype=int)
 
     @staticmethod
     def inf_num(n):
