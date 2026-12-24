@@ -1303,6 +1303,15 @@ def _pitch_types():
     return _PITCH_TYPES
 
 
+def _is_per_note(value):
+    """Whether *value* is a recipe giving one value per note: a Pattern, or a
+    callable that is neither a pitch collection (callable for indexing, and a
+    value) nor a :class:`Bind` (stored, and evaluated by each reader)."""
+    return not isinstance(value, Bind) and (
+        isinstance(value, Pattern)
+        or (callable(value) and not _is_pitch_collection_value(value)))
+
+
 def _is_pitch_collection_value(value):
     """Pitch collections define ``__call__`` (index delegation), so they must
     be excluded from the callable/distributable classification in setters and
@@ -1692,13 +1701,18 @@ class CompositionalUnit(TemporalUnit):
         Beat unit for tempo (e.g., Fraction(1,4) for quarter note)
     bpm : Union[None, int, float], optional
         Beats per minute
-    inst : Instrument or None, optional
-        Instrument to assign to the root node.
+    inst : Instrument, str, Pattern, callable, or None, optional
+        Instrument for the whole unit. A Pattern or a callable gives one per
+        note, as in :meth:`set_instrument` on the leaves.
     mfields : Union[dict, list, None], optional
-        Meta fields to initialize (a ``'group'`` field is always present).
+        Meta fields to initialize, in the same forms as *pfields* (names in a
+        list start empty). A ``'group'`` field is always present.
     pfields : Union[dict, list, None], optional
         Parameter fields to initialize. Can be:
-        - dict: {field_name: default_value, ...}
+        - dict: {field_name: value, ...}. A plain value or a ``Bind`` is set
+          at the root and every note inherits it. A Pattern or a callable
+          gives one value per sounding note, exactly as
+          ``uc.leaves.set_pfields(field_name=...)`` does.
         - list: [field_name1, field_name2, ...] (defaults to 0.0)
         - None: No parameter fields initially
 
@@ -1742,16 +1756,28 @@ class CompositionalUnit(TemporalUnit):
 
         super().__init__(span, tempus, prolatio, beat, bpm)
         
-        if mfields is None:
-            mfields = {}
-        if 'group' not in mfields:
-            mfields['group'] = 'default'
-        
-        self._init_parameter_fields(pfields, mfields)
-        
-        if inst is not None:
-            self.set_instrument(self._rt.root, inst)
-        
+        # A list names fields without giving values. Copied either way: the
+        # caller's dict is theirs, and two units built from one must not
+        # share the 'group' added here.
+        if mfields is None or isinstance(mfields, (list, tuple, set, frozenset)):
+            mfields = {field: '' for field in mfields or ()}
+        mfields = {'group': 'default', **mfields}
+        if isinstance(pfields, (list, tuple, set, frozenset)):
+            pfields = {field: 0.0 for field in pfields}
+        pfields = dict(pfields or {})
+
+        # One value per note, for the notes; everything else sits at the root
+        # and is inherited. Stored at the root, a Pattern or a plain function
+        # reached every note as itself and failed when played.
+        per_note = {name: {k: v for k, v in fields.items() if _is_per_note(v)}
+                    for name, fields in (('pfields', pfields), ('mfields', mfields))}
+        self._rt.set_pfields(self._rt.root, **{
+            k: _coerce_set_pfield_value(k, v)
+            for k, v in pfields.items() if k not in per_note['pfields']})
+        self._rt.set_mfields(self._rt.root, **{
+            'group': 'default',
+            **{k: v for k, v in mfields.items() if k not in per_note['mfields']}})
+
         self._slur_specs = {}
         self._next_slur_id = 0
         self._control_envelopes: dict[int, dict] = {}
@@ -1767,6 +1793,16 @@ class CompositionalUnit(TemporalUnit):
         self._mirror_id_map = None
         self._mirror_bind_targets = None
         self._rt.set_id_state_observer(self._relocate_id_keyed_state)
+
+        if inst is not None:
+            per_note_inst = isinstance(inst, Pattern) or (
+                callable(inst) and not isinstance(inst, (Instrument, Effect)))
+            self.set_instrument(
+                self._rt.leaf_nodes if per_note_inst else self._rt.root, inst)
+        if per_note['pfields']:
+            self.set_pfields(self._rt.leaf_nodes, **per_note['pfields'])
+        if per_note['mfields']:
+            self.set_mfields(self._rt.leaf_nodes, **per_note['mfields'])
 
     @classmethod
     def from_rt(cls, rt: RhythmTree, beat: Union[None, Fraction, int, float, str] = None, bpm: Union[None, int, float] = None, pfields: Union[dict, list, None] = None, mfields: Union[dict, list, None] = None, inst: Union[Instrument, None] = None):
@@ -1965,19 +2001,6 @@ class CompositionalUnit(TemporalUnit):
         new_uc._invalidate_timing_cache()
         return new_uc
     
-    def _init_parameter_fields(self, pfields: Union[dict, list, None], mfields: Union[dict, list, None]) -> None:
-        """Initialize root-level parameter and meta fields on the fused tree."""
-        if pfields is not None:
-            if isinstance(pfields, dict):
-                self._rt.set_pfields(self._rt.root, **pfields)
-            elif isinstance(pfields, list):
-                self._rt.set_pfields(self._rt.root, **{field: 0.0 for field in pfields})
-        if mfields is not None:
-            if isinstance(mfields, dict):
-                self._rt.set_mfields(self._rt.root, **mfields)
-            elif isinstance(mfields, list):
-                self._rt.set_mfields(self._rt.root, **{field: '' for field in mfields})
-
     def _extract_parameter_tree(self) -> ParameterTree:
         """Extract a standalone ParameterTree snapshot from the fused tree.
 
@@ -2792,9 +2815,7 @@ class CompositionalUnit(TemporalUnit):
         self._invalidate_bind_memo_subtree(targets, kwargs.keys())
 
         distributable_fields = {k: v for k, v in kwargs.items()
-                               if not isinstance(v, Bind)
-                               and (isinstance(v, Pattern)
-                                    or (callable(v) and not _is_pitch_collection_value(v)))}
+                               if _is_per_note(v)}
         static_fields = {k: _coerce_set_pfield_value(k, v)
                         for k, v in kwargs.items()
                         if k not in distributable_fields}
@@ -2835,13 +2856,12 @@ class CompositionalUnit(TemporalUnit):
               on any node.
             - Pattern: next() called once per target node
             - Bind: stored as-is; re-evaluates per reading node
+            - Chord, Scale or another pitch collection: stored as a value
         """
         targets = self._coerce_node_targets(node)
         self._invalidate_bind_memo_subtree(targets, kwargs.keys())
 
-        distributable_fields = {k: v for k, v in kwargs.items()
-                               if not isinstance(v, Bind)
-                               and (callable(v) or isinstance(v, Pattern))}
+        distributable_fields = {k: v for k, v in kwargs.items() if _is_per_note(v)}
         static_fields = {k: v for k, v in kwargs.items()
                         if k not in distributable_fields}
 
