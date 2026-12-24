@@ -243,7 +243,15 @@ class ParameterField(Lattice):
     def gradient(self, coord: Tuple[int, ...]) -> np.ndarray:
         """
         Compute the gradient at a lattice coordinate using finite differences.
-        
+
+        The unit is value per LATTICE STEP, not per unit of ``ranges``. Along
+        each axis it is the central difference, half the change from the
+        neighbour before to the neighbour after; at the edge of the field,
+        where one of them is missing, it is the change to the one there is.
+        In a periodic field the neighbour across the seam is one step away.
+        Where the lattice has diagonal edges, all neighbours are fitted
+        together, by least squares.
+
         Parameters
         ----------
         coord : tuple of int
@@ -254,19 +262,20 @@ class ParameterField(Lattice):
         numpy.ndarray
             Gradient vector at the coordinate.
         """
-        gradient = np.zeros(self._dimensionality)
-        neighbors = list(self.neighbors(coord))
         center_value = self.get_field_value(coord)
-        
-        for neighbor_coord in neighbors:
-            direction = np.array(neighbor_coord) - np.array(coord)
-            distance = np.linalg.norm(direction)
-            if distance > 0:
-                direction = direction / distance
-                value_diff = self.get_field_value(neighbor_coord) - center_value
-                gradient += direction * value_diff / distance
-        
-        return gradient
+        neighbors = list(self.neighbors(coord))
+        if not neighbors:
+            return np.zeros(self._dimensionality)
+
+        steps = np.array(neighbors) - np.array(coord)
+        if self._periodic:
+            across = np.abs(steps) > 1
+            steps[across] = -np.sign(steps[across])
+        changes = np.array([self.get_field_value(n) - center_value
+                            for n in neighbors])
+        # On a square grid each axis is fitted alone, and the fit through one
+        # step either side is the central difference.
+        return np.linalg.lstsq(steps.astype(float), changes, rcond=None)[0]
     
     def laplacian(self, coord: Tuple[int, ...]) -> float:
         """

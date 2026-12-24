@@ -20,7 +20,8 @@ def find_navigation_path(field, steps: int = 2000, frequency: float = 0.05) -> L
     Parameters
     ----------
     field : ParameterField
-        The parameter field to navigate.
+        The parameter field to navigate. Every step looks at every
+        coordinate, so a large field with many steps is slow.
     steps : int, optional
         Number of steps to take in the navigation (default is 2000).
     frequency : float, optional
@@ -36,7 +37,7 @@ def find_navigation_path(field, steps: int = 2000, frequency: float = 0.05) -> L
     resolution = field.resolution
     path = []
 
-    coordinates = field.coords()
+    coordinates = field.coords
     coord_array = np.array(coordinates)
 
     for t in range(steps):
