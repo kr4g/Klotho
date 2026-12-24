@@ -413,3 +413,20 @@ def test_solo_on_the_second_of_two_returns_keeps_its_supply():
     s.track('two')
     note(s, 'a')
     close_db(levels(render(s, solo='two'))[0], A * 0.25)
+
+
+def test_a_long_envelope_inside_one_unit_moves_every_30_ms():
+    """apply_envelope has 512 points however long the unit is. Over 60 s they
+    lie 117 ms apart; the level must still move about every 30 ms, so no
+    20 ms window may jump by a whole point (1/512 of the range)."""
+    s = Score()
+    u = UC(tempus='4/4', prolatio=(1,), beat='1/4', bpm=4,
+           inst=Inst.from_manifest('desk_tone'))
+    u.apply_envelope(Env([0, 1]), 'level', node=0, control=True)
+    s.add(u)
+    r = render(s, seconds=14)
+    at = np.arange(10, 13, 0.02)
+    w = np.array([levels(r, t, width=0.01)[0] for t in at])
+    # It follows the line, and in steps of a quarter point, not whole ones.
+    assert np.abs(w - A * (at - 0.015) / 60).max() < A * 0.03 / 60 * 1.1
+    assert np.diff(w).max() < A / 512 * 0.5

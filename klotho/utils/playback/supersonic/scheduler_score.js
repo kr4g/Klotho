@@ -900,7 +900,7 @@
   // frees itself -- what a note mapped to it holds for the rest of its sound.
   // Mirrors the SynthDef (assets/klotho_synthdefs.scd): a Line over frames
   // startFrame .. startFrame + numFrames - 1 in dur seconds, sample-and-held
-  // every max((numFrames / dur) * 0.03, 1) frames, read by BufRd with linear
+  // every (numFrames / dur) * 0.03 frames, read by BufRd with linear
   // interpolation. The last held position is therefore not always the
   // block's last frame. (Accurate to within one ~30 ms hold step: the
   // synth's last control block may stop just short of the Line's end.)
@@ -908,7 +908,7 @@
     var last = startFrame + numFrames - 1;
     var pos = last;
     if (dur > 0 && numFrames > 1) {
-      var step = Math.max((numFrames / dur) * 0.03, 1.0);
+      var step = (numFrames / dur) * 0.03;
       pos = startFrame + Math.floor((numFrames - 1) / step) * step;
     }
     var i = Math.floor(pos);

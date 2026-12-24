@@ -9,6 +9,9 @@ Unreleased
   ``Parallel`` runs effects side by side; every number may be a curve, laid
   over named items with ``over``. New effects ``kl_duck`` and ``kl_comp`` can
   listen to another track. ``play(score, solo='lead')`` plays tracks alone
+* **Changed:** control envelopes longer than 15.4 seconds inside one unit move
+  every 30 ms like short ones. They used to move one table point at a time,
+  every 0.6 s in a five-minute envelope
 * **Changed:** declaring a track a second time merges with the first
   declaration, as it already did for ``'main'``. It used to raise
   "already exists"
