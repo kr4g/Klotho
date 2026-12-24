@@ -487,6 +487,13 @@ class ParameterLayer(TreeLayer):
         if heard is not None:
             heard(node, names, below)
 
+    def _announce_removed(self, tree, node, names):
+        """A note whose value somebody unset reads its default from now on. On
+        a group nothing is announced: the notes under it kept what they had.
+        """
+        if not tree.out_degree(node):
+            self._announce_authored(tree, node, names, below=False)
+
     def _write_pfields(self, tree, node, values):
         """Write as :meth:`set_pfields` does, checking and announcing nothing.
 
@@ -519,7 +526,7 @@ class ParameterLayer(TreeLayer):
             tree, node, {mfield_storage_key(k) for k in kwargs})
         tree._write_node_data(
             node,
-            {mfield_storage_key(k): v for k, v in kwargs.items()},
+            {mfield_storage_key(k): plain_value(v) for k, v in kwargs.items()},
             replace=False,
         )
         if cache is not None:
@@ -697,7 +704,7 @@ class ParameterLayer(TreeLayer):
         self._pop_storage_keys(
             tree, node,
             [s for k in keys for s in (k, mfield_storage_key(k))])
-        self._announce_authored(tree, node, keys, below=False)
+        self._announce_removed(tree, node, keys)
 
     def remove_pfields(self, tree, node, keys):
         """Delete the given PFIELD overrides at *node*; same-named mfields stay.
@@ -719,7 +726,7 @@ class ParameterLayer(TreeLayer):
         keys = list(keys)
         self._reject_reserved_keys(tree, keys, 'pfield')
         self._pop_storage_keys(tree, node, keys)
-        self._announce_authored(tree, node, keys, below=False)
+        self._announce_removed(tree, node, keys)
 
     def remove_mfields(self, tree, node, keys):
         """Delete the given MFIELD overrides at *node*; same-named pfields stay.

@@ -516,3 +516,106 @@ def test_a_part_given_a_new_rhythm_keeps_a_later_hand_value(control):
     part = list(decompose(uc, prolatio=(1, 1, 1, 1)))[0]
     _scale(part)
     assert _amps(part) == [0.9] * 4
+
+
+def test_a_value_read_off_an_envelope_and_kept_as_a_meta_field_is_only_a_number():
+    uc, handle = _drawn(False, pfields={'amp': 0.1})
+    n = uc._rt.leaf_nodes[2]
+    uc.set_mfields(n, level=uc.get_pfield(n, 'amp'))
+    uc.subdivide(n, (1, 1))
+    uc.remove_envelope(handle)
+    assert [e.mfields['level'] for e in list(uc)[2:4]] == [0.5, 0.5]
+    assert set(_amps(uc)) == {0.1}
+
+
+@both_modes
+def test_taking_a_default_away_leaves_the_envelope_alone(control):
+    uc, _ = _drawn(control, pfields={'amp': 0.1})
+    uc._rt.remove_pfields(uc._rt.root, ['amp'])
+    uc._rt.insert_child(uc._rt.root, 0, proportion=1)
+    assert _amps(uc) == pytest.approx([0, 1 / 5, 2 / 5, 3 / 5, 4 / 5], abs=1e-6)
+
+
+@both_modes
+def test_a_part_taken_from_under_a_later_write_keeps_it(control):
+    uc = _bar(((4, ((1, (1, 1)), 1)), 1))
+    outer = uc._rt.successors(uc._rt.root)[0]
+    inner = uc._rt.successors(outer)[0]
+    uc.apply_envelope(LINE, 'amp', node=inner, control=control)
+    uc.set_pfields(outer, amp=0.3)
+    part = uc.from_subtree(inner)
+    part._rt.insert_child(part._rt.root, 1, proportion=1)
+    assert _amps(part) == [0.3] * 3
+
+
+# --- the moving signal agrees with the table ---------------------------------------------------
+
+def _signal(uc):
+    return [(e['pfields'], e['target_nodes'], e['time_span']) for e in uc.resolved_control_envelopes()]
+
+
+@pytest.mark.parametrize('write', [
+    lambda uc, n: uc.set_pfields(n, amp=0.9),
+    lambda uc, n: uc._rt.set_pfields(n, amp=0.9),
+    lambda uc, n: uc.set_pfields(n, amp=Bind(lambda: 0.9)),
+    lambda uc, n: uc.apply_envelope(Envelope([0.9, 0.9], times=[1]), 'amp', node=n),
+], ids=['unit', 'tree', 'rule', 'plain envelope'])
+def test_a_note_written_over_a_control_envelope_plays_what_was_written(write):
+    """CAND-5, ENV-8: the table said .9 and the sound followed the curve."""
+    uc, _ = _drawn(True)
+    a, b, c, d = uc._rt.leaf_nodes
+    assert _signal(uc) == [(['amp'], [a, b, c, d], (0, 4))]
+    write(uc, c)
+    assert _amps(uc) == [0, 0.25, 0.9, 0.75]
+    assert _signal(uc) == [(['amp'], [a, b, d], (0, 4))]
+
+
+def test_a_later_write_above_everything_ends_the_signal():
+    uc, _ = _drawn(True)
+    uc.set_pfields(uc._rt.root, amp=0.9)
+    assert _signal(uc) == []
+
+
+def test_one_of_two_fields_written_over_leaves_the_other():
+    uc = _bar()
+    uc.apply_envelope(LINE, ['amp', 'pan'], node=uc._rt.root, control=True)
+    a, b, c, d = uc._rt.leaf_nodes
+    uc.set_pfields(b, pan=0)
+    assert _signal(uc) == [(['amp'], [a, b, c, d], (0, 4)), (['pan'], [a, c, d], (0, 4))]
+
+
+def test_what_is_sent_to_the_synth_leaves_the_written_note_out():
+    from klotho.utils.playback.supersonic.converters import convert_to_sc_payload
+    uc, _ = _drawn(True)
+    uc.set_pfields(uc._rt.leaf_nodes[2], amp=0.9)
+    (sent,) = convert_to_sc_payload(uc)['control_data']['descriptors']
+    assert [t['startTime'] for t in sent['targets']] == [0, 1, 3]
+
+
+def test_cutting_one_envelope_at_an_instrument_leaves_the_others_theirs():
+    uc = _bar(pfields={'pan': 0.1})
+    uc.apply_envelope(LINE, 'amp', node=uc._rt.root, control=True)
+    pan = uc.apply_envelope(LINE, 'pan', node=uc._rt.root)
+    uc.set_instrument(uc._rt.leaf_nodes[2], 'kl_sine')          # cuts the control envelope
+    _scale(uc)
+    assert [e.pfields['pan'] for e in uc] == pytest.approx([0, 1 / 2, 2 / 3, 5 / 6])
+    uc.remove_envelope(pan)
+    assert [e.pfields['pan'] for e in uc] == [0.1] * 4
+
+
+def test_the_fields_of_one_envelope_stay_in_the_order_given():
+    uc = _bar()
+    names = ['pan', 'amp', 'cutoff', 'freq', 'width']
+    uc.apply_envelope(LINE, names, node=uc._rt.root)
+    _scale(uc)
+    assert all([k for k in uc._rt._rx[n] if k in names] == names for n in uc._rt.leaf_nodes)
+
+
+def test_a_warning_from_an_edit_points_at_the_edit():
+    for edit in (lambda uc, n: uc._rt.remove_subtree(n), lambda uc, n: uc.remove_subtree(n)):
+        uc = _bar(((2, (1, 1)), 1, 1))
+        group = uc._rt.successors(uc._rt.root)[0]
+        uc.apply_envelope(LINE, 'amp', node=group, control=True)
+        with pytest.warns(RuntimeWarning, match='Control envelope removed') as said:
+            edit(uc, group)
+        assert said[0].filename == __file__

@@ -3070,7 +3070,7 @@ class CompositionalUnit(TemporalUnit):
         """Sample the envelope at each note's onset and write it there.
 
         The curve is stretched over ``span``. The sounding leaves in it are
-        written, or, on a rebake, exactly the ``(leaf, pfield)`` pairs in
+        written, or, on a rebake, exactly the ``(leaf, pfield)`` pairs listed in
         ``only``: the notes the envelope still owns. ``env_id`` signs each
         value.
         """
@@ -3085,12 +3085,13 @@ class CompositionalUnit(TemporalUnit):
         if only is None:
             span = [n for n in span
                     if rx.get_node_data(n).get('proportion', 1) >= 0]
-            only = {(n, pfield) for n in span for pfield in pfields_list}
+            only = [(n, pfield) for n in span for pfield in pfields_list]
             if len(span) == 1 and not endpoint:
                 warnings.warn(
                     "apply_envelope: endpoint=False with a single sounding leaf "
                     "collapses envelope duration to 0; falling back to endpoint=True",
-                    RuntimeWarning, stacklevel=4
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
         if len(span) == 1:
             endpoint = True
@@ -3639,16 +3640,16 @@ class CompositionalUnit(TemporalUnit):
         governed, span = self._envelope_reach(env_id, desc)
         record = self._envelope_records[env_id]
         rx = self._rt._rx
-        owned = set()
+        owned = []
         for leaf in governed:
             data = rx.get_node_data(leaf)
             for pfield in desc["pfields"]:
                 if self._wrote(env_id, data.get(pfield)):
-                    owned.add((leaf, pfield))
+                    owned.append((leaf, pfield))
                 elif data.get('proportion', 1) >= 0:
                     # Decided once, the first time the note is heard under it.
                     if self._envelope_takes(env_id, leaf, pfield):
-                        owned.add((leaf, pfield))
+                        owned.append((leaf, pfield))
                     else:
                         record['yields'].add((leaf, pfield))
         if owned:
@@ -3692,7 +3693,8 @@ class CompositionalUnit(TemporalUnit):
         if not sounding:
             warnings.warn(
                 "apply_envelope: selection resolves to no sounding leaves; envelope not applied",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
             return None
         env_id = self._next_envelope_id
@@ -3752,7 +3754,8 @@ class CompositionalUnit(TemporalUnit):
         if not sounding:
             warnings.warn(
                 "apply_envelope: selection resolves to no sounding leaves; envelope not applied",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
             return
 
@@ -3860,19 +3863,33 @@ class CompositionalUnit(TemporalUnit):
             One entry per active control envelope (``control=True`` at
             application time), with its envelope, target pfields, and the
             resolved leaf ids/timing — the payload the playback layer turns
-            into runtime bus automation.
+            into runtime bus automation. A note is a target as long as the
+            envelope was the last to write it: what the event table shows and
+            what sounds are the same. An envelope over several pfields gives
+            one entry per set of notes it still holds, and none when it holds
+            no note.
         """
         self._ensure_timing_cache()
         result = []
-        for desc in self._control_envelopes.values():
+        rx = self._rt._rx
+        for env_id, desc in self._control_envelopes.items():
             leaves = self._resolve_control_envelope_leaves(desc)
             if not leaves:
                 continue
             start, end = self._resolve_control_envelope_time_span(desc, leaves)
-            result.append({
+            # A note somebody wrote over since plays what they wrote; the
+            # signal goes on along the rest of the curve. Fields that lost
+            # different notes make separate entries.
+            targets = {}
+            for pfield in desc["pfields"]:
+                still = tuple(n for n in leaves if self._wrote(
+                    env_id, rx.get_node_data(n).get(pfield)))
+                if still:
+                    targets.setdefault(still, []).append(pfield)
+            result.extend({
                 "envelope": desc["envelope"],
-                "pfields": desc["pfields"],
-                "target_nodes": list(leaves),
+                "pfields": pfields,
+                "target_nodes": list(still),
                 "time_span": (start, end),
                 # The slice of the curve THIS descriptor carries. Without it
                 # the runtime sampled the whole curve per descriptor, so a
@@ -3880,7 +3897,7 @@ class CompositionalUnit(TemporalUnit):
                 # violated in the only path that makes a sound, while the
                 # baked pfields (what ``uc.events`` shows) looked correct.
                 "curve_window": desc.get("curve_window") or (0.0, 1.0),
-            })
+            } for still, pfields in targets.items())
         return result
 
     def remove_envelope(self, env_id) -> None:
@@ -4451,7 +4468,8 @@ class CompositionalUnit(TemporalUnit):
         if not segments:
             warnings.warn(
                 "Slur removed: fewer than two adjacent sounding leaves remain",
-                RuntimeWarning, stacklevel=4
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
 
     def _resplit_overlays_at_instrument_changes(self):
@@ -4560,18 +4578,22 @@ class CompositionalUnit(TemporalUnit):
                 self._resolve_control_envelope_leaves(nd),
                 self._split_group_span(nd), nd["endpoint"])
 
-    def _sign_envelope_values(self, nodes, new_ids):
+    def _sign_envelope_values(self, nodes, new_ids, others_live=True):
         """Re-sign the envelope values on *nodes*: ``{old id: new id}``.
 
-        A value whose author has no new id becomes a plain number.
+        A value by any other envelope is left alone, or, where the others are
+        not ``others_live`` (in a copy that did not receive them), becomes a
+        plain number.
         """
         for node in nodes:
             raw = self._rt._rx[node]
             for pfield, value in raw.items():
-                if type(value) is EnvelopeValue:
-                    new_id = new_ids.get(value.env_id)
-                    raw[pfield] = (float(value) if new_id is None
-                                   else EnvelopeValue(value, new_id))
+                if type(value) is not EnvelopeValue:
+                    continue
+                if value.env_id in new_ids:
+                    raw[pfield] = EnvelopeValue(value, new_ids[value.env_id])
+                elif not others_live:
+                    raw[pfield] = float(value)
         self._rt._param_layer._effective_cache = None
 
     def _split_slurs_for_rests(self, nodes_to_rest: set[int]):
@@ -4626,7 +4648,8 @@ class CompositionalUnit(TemporalUnit):
             if not self._resolve_control_envelope_leaves(desc):
                 warnings.warn(
                     "Control envelope removed: all target leaves are now rests",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 self._drop_control_envelope(env_id)
             else:
@@ -4641,7 +4664,8 @@ class CompositionalUnit(TemporalUnit):
             if desc["anchor_node"] in removed_set:
                 warnings.warn(
                     "Control envelope removed: anchor node was destroyed",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 self._drop_control_envelope(env_id)
                 continue
@@ -4653,7 +4677,8 @@ class CompositionalUnit(TemporalUnit):
                 if not self._resolve_control_envelope_leaves(desc):
                     warnings.warn(
                         "Control envelope removed: all target leaves were destroyed",
-                        RuntimeWarning, stacklevel=3
+                        RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                     )
                     self._drop_control_envelope(env_id)
                 else:
@@ -4891,7 +4916,8 @@ class CompositionalUnit(TemporalUnit):
             warnings.warn(
                 f"Slur removed: fewer than two adjacent sounding leaves "
                 f"remain ({dissolved} slur{'s' if dissolved > 1 else ''})",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
 
     def _growth_eligible(self, authored):
@@ -5206,7 +5232,8 @@ class CompositionalUnit(TemporalUnit):
             if anchor is None:
                 warnings.warn(
                     "Control envelope removed: anchor node was destroyed",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 del store[env_id]
                 del self._envelope_records[env_id]
@@ -5276,7 +5303,8 @@ class CompositionalUnit(TemporalUnit):
                 if not baked_mode:
                     warnings.warn(
                         "Control envelope removed: all target leaves were destroyed",
-                        RuntimeWarning, stacklevel=3
+                        RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                     )
                 del store[env_id]
                 del self._envelope_records[env_id]
@@ -6186,7 +6214,19 @@ class CompositionalUnit(TemporalUnit):
                 'edges': frozenset(moved(record['edges'])),
             }
         if mapping is not None:
-            other._sign_envelope_values(other._rt.nodes, new_ids)
+            other._sign_envelope_values(other._rt.nodes, new_ids,
+                                        others_live=False)
+            # A part whose group had a later author brings that value to its
+            # own root, and the root is that author's too.
+            top = next((n for n, m in mapping.items()
+                        if m == other._rt.root), None)
+            top = next(iter(mapping)) if top is None else top
+            above = set(self._rt.ancestors(top))
+            for env_id, new_id in new_ids.items():
+                other._envelope_records[new_id]['yields'].update(
+                    (other._rt.root, p)
+                    for n, p in self._envelope_records[env_id]['yields']
+                    if n in above)
         # The counters that MINT ids travel too, or the copy could mint one of
         # these again and two unrelated envelopes would read as one.
         other._next_envelope_id = max(other._next_envelope_id,
