@@ -388,17 +388,20 @@ def decompose(ut: Union[TemporalUnit, 'CompositionalUnit'], prolatio: Union[tupl
                 cu_subtree = ut.from_subtree(node)
                 units.append(cu_subtree)
             else:
-                metric_duration = ut._rt[node]['metric_duration']
                 is_rest = ut._rt[node].get('proportion', 1) < 0
                 if prolatio is None:
                     # The node's own subdivisions ride along verbatim,
                     # signs included -- but a bare leaf has no
                     # subdivisions, and group.S's (1,) wrapper fallback
-                    # would turn a rest leaf into an attack.
-                    node_prolatio = (
-                        'r' if (is_rest and node in leaf_set)
-                        else ut._rt.subtree(node).group.S
-                    )
+                    # would turn a rest leaf into an attack, and a tied
+                    # leaf's continuation into a new one. (1.0,) keeps the
+                    # tie marker, as the leaf-level branch below does.
+                    if node not in leaf_set:
+                        node_prolatio = ut._rt.subtree(node).group.S
+                    elif is_rest:
+                        node_prolatio = 'r'
+                    else:
+                        node_prolatio = (1.0,) if ut._rt[node].get('tied', False) else (1,)
                 else:
                     # Silence stays silence at every granularity: a rest
                     # GROUP -- an interior node with a negative proportion
@@ -407,7 +410,7 @@ def decompose(ut: Union[TemporalUnit, 'CompositionalUnit'], prolatio: Union[tupl
                     node_prolatio = 'r' if is_rest else next(prolatio_cycle)
                 unit = TemporalUnit(
                     span     = 1,
-                    tempus   = abs(metric_duration),
+                    tempus   = abs(ut._rt._written_meas(node)),
                     prolatio = node_prolatio,
                     beat     = ut._beat,
                     bpm      = ut._bpm

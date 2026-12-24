@@ -452,6 +452,8 @@ class RhythmTree(Tree):
         ----------
         tree : Tree
             A tree whose root node has a ``'metric_duration'`` attribute.
+            A ``RhythmTree`` keeps its written time signature: 6/8 stays
+            6/8, and two bars of it read as one bar of 12/8.
         span : int or Fraction, optional
             The number of measures; the constructor's rule applies.
             Default is 1.
@@ -460,7 +462,11 @@ class RhythmTree(Tree):
         -------
         RhythmTree
         """
-        return cls(span = span, meas = Meas(tree[tree.root]['metric_duration']), subdivisions = tree.group.S)
+        if isinstance(tree, RhythmTree):
+            meas = tree._written_meas(tree.root)
+        else:
+            meas = Meas(tree[tree.root]['metric_duration'])
+        return cls(span = span, meas = meas, subdivisions = tree.group.S)
     
     @classmethod
     def from_ratios(cls, ratios:Tuple[Fraction, float, str], span:Union[int,Fraction] = 1):
@@ -969,12 +975,30 @@ class RhythmTree(Tree):
     def __repr__(self):
         return self.__str__()
     
+    def _written_meas(self, node):
+        """The time signature to write over *node* standing as its own bar.
+
+        The root keeps the signature it was written with, times the span (two
+        bars of 6/8 are 12/8), because reducing it changes the meter: 6/8 and
+        3/4 last as long and are counted differently. Any other node has a
+        duration and no written signature, so it takes the duration in lowest
+        terms. A rest keeps its negative sign.
+        """
+        if node != self.root:
+            return Meas(self[node]['metric_duration'])
+        meas, span = self.meas, Fraction(self.span)
+        num, den = meas.numerator * span.numerator, meas.denominator
+        if num % span.denominator:
+            return Meas(num, den * span.denominator)
+        return Meas(num // span.denominator, den)
+
     def subtree(self, node, renumber=True):
         """Extract a rhythm subtree rooted at the given node.
         
         The subtree becomes a new RhythmTree with:
         - span = 1
-        - meas = metric_duration of the selected node
+        - meas = metric_duration of the selected node; for the root, the
+          tree's written time signature (6/8 stays 6/8)
         - subdivisions = reconstructed from the subtree structure
         
         Parameters
@@ -1003,11 +1027,10 @@ class RhythmTree(Tree):
         else:
             subdivisions = (1,)
         
-        node_duration = self[node].get('metric_duration')
-        if node_duration is None:
+        if self[node].get('metric_duration') is None:
             meas = '1/1'
         else:
-            meas = Meas(node_duration)
+            meas = self._written_meas(node)
         
         new_rt = self.__class__(span=1, meas=meas, subdivisions=subdivisions)
 
