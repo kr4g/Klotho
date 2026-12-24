@@ -229,7 +229,7 @@ class Scale(EquaveCyclicMixin, RelativePitchCollection):
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns
