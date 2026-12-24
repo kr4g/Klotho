@@ -1133,9 +1133,12 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         return UTNodeView(self)
 
     def _coerce_node_targets(self, node) -> list[int]:
+        """Node ids from any way of naming nodes: an id (numpy integers
+        included, which is what a ``node_id`` column holds), a handle, a
+        selector, or an iterable of these."""
         def _append(item, out):
-            if isinstance(item, int):
-                out.append(item)
+            if isinstance(item, numbers.Integral) and not isinstance(item, bool):
+                out.append(int(item))
             elif isinstance(item, UTNodeHandle):
                 if item._owner is not self:
                     raise ValueError("node handle belongs to a different owner")
@@ -1145,9 +1148,12 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                     raise ValueError("selector belongs to a different owner")
                 out.extend(item.ids)
             else:
-                raise TypeError("node must be int, node handle, selector, or iterable thereof")
+                raise TypeError(
+                    f"node must be a node id, a node handle, a selector, or an "
+                    f"iterable of these; got {type(item).__name__}: {item!r}")
 
-        if isinstance(node, (int, UTNodeHandle, UTNodeSelector)):
+        if (isinstance(node, (numbers.Integral, UTNodeHandle, UTNodeSelector))
+                or not isinstance(node, Iterable)):
             ids = []
             _append(node, ids)
         else:
@@ -1159,11 +1165,13 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         return ids
 
     def _coerce_singleton_node_target(self, node, name: str) -> int:
+        if type(node) is int:
+            return node
         ids = self._coerce_node_targets(node)
         if len(ids) != 1:
             raise ValueError(
                 f"{name} requires a single-node selector; got {len(ids)} nodes. "
-                "Iterate (for branch in sel:) and call subtree helpers on each singleton."
+                f"Call it once per node: for node in selection: ..."
             )
         return ids[0]
 
@@ -1486,14 +1494,14 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
 
     def subdivide(self, node: int, S) -> None:
         """
-        Subdivide a leaf node with structure (D, S).
+        Subdivide one or more leaf nodes with structure (D, S).
 
         Delegates to :meth:`RhythmTree.subdivide` and invalidates cached events.
 
         Parameters
         ----------
-        node : int
-            The leaf node to subdivide.
+        node : int, node handle, selector, or iterable of these
+            The leaf or leaves to subdivide.
         S : tuple
             Valid subdivisions tuple (integers or nested (D, S) tuples).
 
@@ -1502,7 +1510,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         ValueError
             If the node is not found or is not a leaf.
         """
-        self._rt.subdivide(node, S)
+        nodes = self._coerce_node_targets(node)
+        self._rt.subdivide(nodes if len(nodes) > 1 else nodes[0], S)
         self._invalidate_timing_cache()
 
     def graft_subtree(self, node: int, subtree, mode: str = 'replace'):
@@ -1529,6 +1538,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         This is the public route. ``ut.rt`` returns a *copy*, so grafting on
         it mutates a throwaway and silently does nothing.
         """
+        node = self._coerce_singleton_node_target(node, 'graft_subtree')
         result = self._rt.graft_subtree(node, subtree, mode)
         self._invalidate_timing_cache()
         return result
