@@ -163,7 +163,7 @@ Envelopes are applied to `CompositionalUnit` leaves via
 uc.apply_envelope(env, pfields='amp', node=uc.root)
 ```
 
-(full signature: `apply_envelope(envelope, pfields, node, offset=0,
+(full signature: `apply_envelope(envelope, pfields, node, *, offset=0,
 take=None, scope="span", control=False, endpoint=True)`), which
 distributes sampled envelope values across the selected leaves'
 parameter fields — or, with `control=True`, also records a runtime

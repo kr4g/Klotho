@@ -3521,8 +3521,9 @@ class CompositionalUnit(TemporalUnit):
 
     def apply_envelope(self,
                        envelope: Envelope,
-                       pfields: Union[str, list],
+                       pfields: Union[str, list, tuple],
                        node: Union[int, list, tuple, set],
+                       *,
                        offset: int = 0,
                        take: Union[int, None] = None,
                        scope: Literal["span", "per_node"] = "span",
@@ -3542,7 +3543,7 @@ class CompositionalUnit(TemporalUnit):
         ----------
         envelope : Envelope
             Envelope specification to apply.
-        pfields : Union[str, list]
+        pfields : str, or list or tuple of str
             Target parameter field(s). Overlap is allowed across different
             fields. Two overlapping spans on the SAME field are rejected only
             when ``control=True``; with ``control=False`` the later
@@ -3586,11 +3587,30 @@ class CompositionalUnit(TemporalUnit):
         ------
         ValueError
             If the selection is invalid or non-contiguous, ``offset``/``take``
-            overflows the bounds, ``scope`` is invalid, or -- **only when
-            ``control=True``** -- a same-pfield overlap is detected.
+            overflows the bounds, ``scope`` is invalid, no pfield is named,
+            or -- **only when ``control=True``** -- a same-pfield overlap is
+            detected.
+        TypeError
+            If *envelope* is not an :class:`~klotho.dynatos.Envelope`, or
+            *pfields* holds anything but names.
         """
-        pfields_list = pfields if isinstance(pfields, list) else [pfields]
-        apply_fn = self._record_control_envelope if control else self._bake_envelope
+        if not isinstance(envelope, Envelope):
+            raise TypeError(
+                f"envelope must be an Envelope; got {type(envelope).__name__}: "
+                f"{envelope!r}. A line from 0 to 1 is Envelope([0, 1])."
+            )
+        pfields_list = (list(pfields) if isinstance(pfields, (list, tuple, set, frozenset))
+                        else [pfields])
+        if not pfields_list:
+            raise ValueError("apply_envelope needs at least one pfield name")
+        for name in pfields_list:
+            if not isinstance(name, str):
+                raise TypeError(
+                    f"pfields must be a name or a list of names; got "
+                    f"{type(name).__name__}: {name!r}"
+                )
+        apply_fn = (self._record_control_envelope if control
+                    else self._bake_envelope)
         if scope == "span":
             selected = self._resolve_leaf_selection(node=node)
             selected = self._apply_offset_take(selected, offset=offset, take=take)
