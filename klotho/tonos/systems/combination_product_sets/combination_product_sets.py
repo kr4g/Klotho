@@ -25,6 +25,7 @@ def _sym_exp_key(expr):
   return tuple(items)
 
 from klotho.topos.collections import CombinationSet as CS
+from klotho.topos.collections.sets import _OrderedCombos
 from klotho.tonos.utils.interval_normalization import equave_reduce
 from klotho.tonos.pitch.reference import ReferencePitchAware
 from .master_set import MasterSet, MASTER_SETS
@@ -591,7 +592,7 @@ class CombinationProductSet(ReferencePitchAware, CS):
     instance._rx = directed
     instance._factors = factors_sorted
     instance._r = None
-    instance._combos = set(e['combo'] for e in expressions)
+    instance._combos = _OrderedCombos(e['combo'] for e in expressions)
     instance._factor_aliases = aliases
     instance._normalized = normalized
 

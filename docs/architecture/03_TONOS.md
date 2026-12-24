@@ -422,7 +422,7 @@ classDiagram
     class CombinationSet {
         +factors : tuple
         +rank : int
-        +combos : set
+        +combos : Set (read-only, sorted order)
         +factor_to_alias : dict
         +alias_to_factor : dict
     }
