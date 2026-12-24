@@ -16,6 +16,7 @@ snapshot on demand. Neither is stored, and mutating either does not reach
 the unit.
 """
 
+from collections.abc import Mapping
 from typing import Union, Optional, Any, Literal, NamedTuple
 from fractions import Fraction
 from dataclasses import dataclass, field
@@ -50,6 +51,7 @@ from klotho.thetos.instruments.base import Effect
 from klotho.thetos.instruments.base import Kit, _FamilyAccessor
 from klotho.dynatos.envelopes import Envelope
 from klotho.topos.collections.sequences import Pattern
+from klotho.topos.types import Unit
 
 
 class _BindDraw(NamedTuple):
@@ -1328,11 +1330,80 @@ def _is_per_note(value):
         or (callable(value) and not _is_pitch_collection_value(value)))
 
 
+def _split_recipes(pfields, mfields, inst):
+    """``(plain, recipes)`` from the fields and instrument given to a constructor.
+
+    Each is a dict with ``pfields``, ``mfields`` and ``inst``. A plain value
+    goes to the root and is inherited. A recipe (:func:`_is_per_note`) gives
+    one value per note; stored at the root, it reached every note as itself
+    and failed when played. ``recipes['group']`` repeats a group given as a
+    plain value, which outranks the family an ensemble instrument brings.
+    """
+    def named(fields, name, empty):
+        if fields is None:
+            return {}
+        if isinstance(fields, (list, tuple, set, frozenset)):
+            return {field: empty for field in fields}
+        if isinstance(fields, Mapping):
+            return dict(fields)         # a copy: the caller's dict is theirs
+        raise TypeError(
+            f"{name} must be a dict of values or a list of names; got "
+            f"{type(fields).__name__}: {fields!r}")
+
+    pfields = named(pfields, 'pfields', 0.0)
+    mfields = named(mfields, 'mfields', '')
+    per_note_inst = (inst is not None and _is_per_note(inst)
+                     and not isinstance(inst, (Instrument, Effect)))
+    plain = {
+        'pfields': {k: _coerce_set_pfield_value(k, v)
+                    for k, v in pfields.items() if not _is_per_note(v)},
+        'mfields': {k: v for k, v in mfields.items() if not _is_per_note(v)},
+        'inst': None if per_note_inst else inst,
+    }
+    recipes = {
+        'pfields': {k: v for k, v in pfields.items() if _is_per_note(v)},
+        'mfields': {k: v for k, v in mfields.items() if _is_per_note(v)},
+        'inst': inst if per_note_inst else None,
+        'group': plain['mfields'].get('group'),
+    }
+    return plain, recipes
+
+
 def _is_pitch_collection_value(value):
     """Pitch collections define ``__call__`` (index delegation), so they must
     be excluded from the callable/distributable classification in setters and
     treated as static values instead."""
     return isinstance(value, _pitch_types()[3])
+
+
+#: For the two pfields whose own unit is fixed: how each typed unit becomes it.
+_UNITS_OF_PFIELD = {
+    'freq': {'frequency': lambda u: u, 'midi': lambda u: u.frequency,
+             'midicent': lambda u: u.frequency},
+    'amp': {'amplitude': lambda u: u, 'decibel': lambda u: u.amplitude},
+}
+
+
+def _unit_to_pfield(key, value):
+    """The number a synth expects for a typed unit such as ``decibel(-12)``.
+
+    The engine gets a bare number, and a unit used to arrive as its own:
+    ``amp=decibel(-12)`` played at a gain of -12 and ``freq=midi(69)`` at 69
+    Hz. ``freq`` is hertz and ``amp`` is linear gain, so there the unit is
+    converted, or refused when it cannot be one. No other control has a unit
+    Klotho knows; it gets the plain number, as before. A unit holding several
+    values is a chord, like a tuple.
+    """
+    known = _UNITS_OF_PFIELD.get(key)
+    if known is not None:
+        if value.unit_type not in known:
+            raise TypeError(
+                f"{key} cannot be given in {value.unit_type}: {value}. "
+                f"Use one of: {', '.join(known)}."
+            )
+        value = known[value.unit_type](value)
+    number = value.magnitude.astype(float) if key in _UNITS_OF_PFIELD else value.magnitude
+    return number.item() if number.ndim == 0 else tuple(number.tolist())
 
 
 def _coerce_set_pfield_value(key, value):
@@ -1344,6 +1415,8 @@ def _coerce_set_pfield_value(key, value):
       (parsed eagerly so typos fail at set time); a ``Chord``/``Voicing``
       becomes a tuple of its member Pitches (a chord); any other pitch
       collection is rejected as ambiguous (sequence vs simultaneity).
+    - A typed unit becomes the number the synth expects: ``midi(69)`` is 440
+      for ``freq``, ``decibel(-6)`` is 0.501 for ``amp``.
     - Tuples are normalized element-wise.
 
     Rich values (``Pitch``, ``Fraction``) are stored as-is in the tree and
@@ -1353,6 +1426,8 @@ def _coerce_set_pfield_value(key, value):
 
     if isinstance(value, Bind):
         return value
+    if isinstance(value, Unit):
+        value = _unit_to_pfield(key, value)
     if isinstance(value, _np.generic):
         return value.item()
     if isinstance(value, _np.ndarray):
@@ -1772,27 +1847,9 @@ class CompositionalUnit(TemporalUnit):
 
         super().__init__(span, tempus, prolatio, beat, bpm)
         
-        # A list names fields without giving values. Copied either way: the
-        # caller's dict is theirs, and two units built from one must not
-        # share the 'group' added here.
-        if mfields is None or isinstance(mfields, (list, tuple, set, frozenset)):
-            mfields = {field: '' for field in mfields or ()}
-        mfields = {'group': 'default', **mfields}
-        if isinstance(pfields, (list, tuple, set, frozenset)):
-            pfields = {field: 0.0 for field in pfields}
-        pfields = dict(pfields or {})
-
-        # One value per note, for the notes; everything else sits at the root
-        # and is inherited. Stored at the root, a Pattern or a plain function
-        # reached every note as itself and failed when played.
-        per_note = {name: {k: v for k, v in fields.items() if _is_per_note(v)}
-                    for name, fields in (('pfields', pfields), ('mfields', mfields))}
-        self._rt.set_pfields(self._rt.root, **{
-            k: _coerce_set_pfield_value(k, v)
-            for k, v in pfields.items() if k not in per_note['pfields']})
-        self._rt.set_mfields(self._rt.root, **{
-            'group': 'default',
-            **{k: v for k, v in mfields.items() if k not in per_note['mfields']}})
+        plain, recipes = _split_recipes(pfields, mfields, inst)
+        self._rt.set_mfields(self._rt.root, **{'group': 'default', **plain['mfields']})
+        self._rt.set_pfields(self._rt.root, **plain['pfields'])
 
         self._slur_specs = {}
         self._next_slur_id = 0
@@ -1803,15 +1860,33 @@ class CompositionalUnit(TemporalUnit):
         self._mirror_bind_targets = None
         self._rt.set_id_state_observer(self._relocate_id_keyed_state)
 
-        if inst is not None:
-            per_note_inst = isinstance(inst, Pattern) or (
-                callable(inst) and not isinstance(inst, (Instrument, Effect)))
-            self.set_instrument(
-                self._rt.leaf_nodes if per_note_inst else self._rt.root, inst)
-        if per_note['pfields']:
-            self.set_pfields(self._rt.leaf_nodes, **per_note['pfields'])
-        if per_note['mfields']:
-            self.set_mfields(self._rt.leaf_nodes, **per_note['mfields'])
+        if plain['inst'] is not None:
+            self.set_instrument(self._rt.root, plain['inst'])
+            if 'group' in plain['mfields']:
+                # An instrument taken from an ensemble brings its family as
+                # the group; a group given by name is the later word.
+                self._rt.set_mfields(self._rt.root, group=plain['mfields']['group'])
+        self._write_recipes(recipes)
+
+    def _write_recipes(self, recipes):
+        """Give every sounding note its value from each Pattern or function
+        found by :func:`_split_recipes`.
+
+        In the order of :meth:`set`: instruments, meta fields, parameter
+        fields, so that a function for a parameter can read the meta field of
+        its note, and a seeded draw falls the same way through either door.
+        Call it when the unit is complete: a function may ask its note for
+        anything.
+        """
+        leaves = self._rt.leaf_nodes
+        if recipes['inst'] is not None:
+            self.set_instrument(leaves, recipes['inst'])
+            if recipes['group'] is not None:
+                self.set_mfields(leaves, group=recipes['group'])
+        if recipes['mfields']:
+            self.set_mfields(leaves, **recipes['mfields'])
+        if recipes['pfields']:
+            self.set_pfields(leaves, **recipes['pfields'])
 
     @classmethod
     def from_rt(cls, rt: RhythmTree, beat: Union[None, Fraction, int, float, str] = None, bpm: Union[None, int, float] = None, pfields: Union[dict, list, None] = None, mfields: Union[dict, list, None] = None, inst: Union[Instrument, None] = None):
@@ -1954,9 +2029,9 @@ class CompositionalUnit(TemporalUnit):
                 child_sum = sum(abs(proportion_of(c)) for c in tree.successors(tree.root))
                 tempus = Meas(int(child_sum) if child_sum else 1, denom)
 
+        plain, recipes = _split_recipes(pfields, mfields, inst)
         new_uc = cls(span=span, tempus=tempus, prolatio=subdivisions,
-                     beat=beat, bpm=bpm, inst=inst,
-                     pfields=pfields, mfields=mfields)
+                     beat=beat, bpm=bpm, **plain)
 
         # The unit's own reserved keys are asked of it, not restated here,
         # so this skip and the field doors' refusal cannot drift apart.
@@ -1973,6 +2048,8 @@ class CompositionalUnit(TemporalUnit):
             if fields:
                 new_uc._rt.set_mfields(new_node, **fields)
 
+        # After the tree's own fields: a function may read them.
+        new_uc._write_recipes(recipes)
         return new_uc
 
     @classmethod
@@ -1996,18 +2073,19 @@ class CompositionalUnit(TemporalUnit):
         CompositionalUnit
             A new CompositionalUnit with the temporal unit's structure.
         """
+        plain, recipes = _split_recipes(pfields, mfields, inst)
         new_uc = cls(
             span     = ut.span,
             tempus   = ut.tempus,
             prolatio = ut.prolationis,
             beat     = ut.beat,
             bpm      = ut.bpm,
-            pfields  = pfields,
-            mfields  = mfields,
-            inst     = inst,
+            **plain,
         )
         new_uc._offset = ut._offset
         new_uc._invalidate_timing_cache()
+        # After the offset: a function may read when its note sounds.
+        new_uc._write_recipes(recipes)
         return new_uc
     
     def _extract_parameter_tree(self) -> ParameterTree:
