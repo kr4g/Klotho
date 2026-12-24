@@ -1,9 +1,69 @@
 from ..utils.frequency_conversion import pitchclass_to_freq, freq_to_pitchclass, freq_to_midicents, midicents_to_freq, A4_Hz, A4_MIDI
 from ..utils.harmonics import partial_to_fundamental
+from decimal import Decimal
 from fractions import Fraction
 from typing import Union
+import math
+import re
 
 import numpy as np
+
+
+# A pitch string: a pitch class, an optional octave, and an optional signed
+# cents deviation (suffix ``c``, ``¢`` or ``cent(s)``), which may sit in
+# parentheses as ``str(Pitch)`` prints it: ``'C4'``, ``'Bb-1'``,
+# ``'E4-14c'``, ``'F#3+25.5c'``, ``'E4 (-13.69¢)'``. The sign on the cents is
+# required: ``'E414c'`` cannot be split unambiguously.
+_PITCH_STRING = re.compile(
+    r"^\s*(?P<pc>[^\d+\-\s(]+)"
+    r"\s*(?P<octave>-?\d+)?"
+    r"(?:\s*\(?\s*(?P<cents>[+-](?:\d+(?:\.\d*)?|\.\d+))\s*(?:cents?|c|\u00a2)\s*\)?)?"
+    r"\s*$"
+)
+
+# Pitch equality and hashing share one key: the distance from A4 in cents,
+# rounded to this many decimal places. Cents, not hertz: note names carry
+# frequencies with four decimals, and simple ratios of those land exactly on
+# a rounding boundary in hertz, where the last bit of the arithmetic would
+# decide whether one note reached by two routes is equal to itself.
+_CENTS_KEY_DECIMALS = 5
+
+
+def _transposition_interval(interval):
+    """Normalize a transposition interval to ``('ratio', Fraction)`` or
+    ``('cents', float)``, refusing what cannot be read safely.
+
+    A bare float (``float``, numpy floating, ``Decimal``) is refused: it has
+    no unit, and ``386.31`` (meant as cents) read as a ratio lands more
+    than eight octaves up. Spell it ``cent(x)`` or ``ratio(x)``. A ratio must be
+    positive.
+    """
+    from ..types import Cent, Ratio
+    if isinstance(interval, Cent):
+        return 'cents', float(interval.magnitude)
+    if isinstance(interval, Ratio):
+        mag = interval.magnitude
+        # Ratio stores a 0-d numpy object array holding a Fraction.
+        if hasattr(mag, 'item'):
+            mag = mag.item()
+        value = mag if isinstance(mag, Fraction) else Fraction(mag)
+    elif isinstance(interval, (float, np.floating, Decimal)):
+        raise TypeError(
+            f"transpose({interval!r}): a bare number with a decimal point is "
+            f"ambiguous -- it could be cents or a frequency ratio. Write "
+            f"cent({interval!r}) for cents or ratio({interval!r}) for a "
+            f"frequency ratio (from klotho.tonos import cent, ratio); an exact "
+            f"ratio can also be a string such as '3/2'."
+        )
+    else:
+        value = Fraction(interval)
+    if value <= 0:
+        raise ValueError(
+            f"transpose({interval!r}): a transposition ratio must be positive; "
+            f"for undertones use 1/n (e.g. '1/3'), and to go down use a ratio "
+            f"below 1 (e.g. '2/3') or negative cents (e.g. cent(-702))."
+        )
+    return 'ratio', value
 
 class Pitch:
     """
@@ -16,14 +76,24 @@ class Pitch:
     Parameters
     ----------
     pitch_input : str or None, optional
-        Pitch class name (e.g., ``"C"``, ``"F#"``) or pitch with octave
-        (e.g., ``"C4"``, ``"Bb-1"``).
+        Pitch class name (e.g., ``"C"``, ``"F#"``), pitch with octave
+        (e.g., ``"C4"``, ``"Bb-1"``), optionally followed by a signed cents
+        deviation (e.g., ``"E4-14c"``, ``"F#3+25.5c"``, ``"E4 (-13.69¢)"``).
+        An octave in the string overrides *octave*.
     octave : int, optional
         Octave number. Default is 4 (middle octave).
     cents_offset : float, optional
-        Deviation from equal temperament in cents. Default is 0.0.
+        Deviation from equal temperament in cents. Default is 0.0. Giving a
+        nonzero value here and a deviation in the string is an error.
     partial : int, float, or Fraction, optional
         Partial number or frequency ratio. Default is 1 (fundamental).
+
+    Notes
+    -----
+    Two pitches are equal when they lie the same distance from A4, rounded
+    to a hundred-thousandth of a cent; the partial and the spelling (``C#``
+    or ``Db``) do not take part. Ordering and ``hash`` use the same rounded
+    number, so equal pitches hash equal and dedupe in a ``set``.
 
     Examples
     --------
@@ -48,20 +118,25 @@ class Pitch:
     
     def __init__(self, pitch_input=None, octave=4, cents_offset=0.0, partial=1):
         if isinstance(pitch_input, str) and len(pitch_input) >= 1:
-            pitchclass = ""
-            octave_from_str = None
-            
-            for i, char in enumerate(pitch_input):
-                if char.isdigit() or (char == '-' and i > 0):
-                    octave_from_str = int(pitch_input[i:])
-                    pitchclass = pitch_input[:i]
-                    break
-            
-            if octave_from_str is None:
-                pitchclass = pitch_input
-            else:
-                octave = octave_from_str
-            
+            match = _PITCH_STRING.match(pitch_input)
+            if match is None:
+                raise ValueError(
+                    f"cannot read pitch {pitch_input!r}: expected a pitch "
+                    f"class, an optional octave and an optional signed cents "
+                    f"deviation, e.g. 'C4', 'Bb-1', 'E4-14c', 'F#3+25.5c'"
+                )
+            pitchclass = match.group('pc')
+            if match.group('octave') is not None:
+                octave = int(match.group('octave'))
+            if match.group('cents') is not None:
+                if cents_offset:
+                    raise ValueError(
+                        f"Pitch({pitch_input!r}, cents_offset={cents_offset!r}): "
+                        f"the deviation is given twice; give it in the string "
+                        f"or as cents_offset, not both"
+                    )
+                cents_offset = float(match.group('cents'))
+
             self._pitchclass = pitchclass
             self._octave = octave
             self._cents_offset = cents_offset
@@ -195,33 +270,40 @@ class Pitch:
         """Pitch : The implied fundamental derived from this pitch's partial number."""
         return Pitch(*partial_to_fundamental(self.pitchclass, self.octave, self.partial, self.cents_offset))
     
+    def _key(self):
+        # One key for ==, ordering and hash: equal pitches must hash equal,
+        # and only an exact key (not a tolerance) makes == an equivalence
+        # relation that a hash can agree with. Partial and spelling do not
+        # take part: the same sounding frequency is the same pitch.
+        return round(1200.0 * math.log2(float(self._freq) / A4_Hz), _CENTS_KEY_DECIMALS)
+
     def __eq__(self, other):
         if not isinstance(other, Pitch):
             return NotImplemented
-        return abs(self.freq - other.freq) < 1e-6
+        return self._key() == other._key()
     
     def __lt__(self, other):
         if not isinstance(other, Pitch):
             return NotImplemented
-        return self.freq < other.freq
+        return self._key() < other._key()
     
     def __le__(self, other):
         if not isinstance(other, Pitch):
             return NotImplemented
-        return self.freq <= other.freq or abs(self.freq - other.freq) < 1e-6
+        return self._key() <= other._key()
     
     def __gt__(self, other):
         if not isinstance(other, Pitch):
             return NotImplemented
-        return self.freq > other.freq
+        return self._key() > other._key()
     
     def __ge__(self, other):
         if not isinstance(other, Pitch):
             return NotImplemented
-        return self.freq >= other.freq or abs(self.freq - other.freq) < 1e-6
+        return self._key() >= other._key()
     
     def __hash__(self):
-        return hash((self.pitchclass, self.octave, round(self.cents_offset, 1), self.partial))
+        return hash(self._key())
     
     def is_same_note(self, other):
         """
@@ -289,14 +371,22 @@ class Pitch:
         Parameters
         ----------
         interval : Fraction, int, str, Ratio, or Cent
-            A frequency ratio (``Fraction``, ``int``, or str like ``'3/2'``)
-            or a cents amount via the typed unit
-            :func:`~klotho.tonos.types.cent`.
+            A frequency ratio (``Fraction``, ``int``, str like ``'3/2'``, or
+            the typed unit :func:`~klotho.tonos.types.ratio`) or a cents
+            amount via the typed unit :func:`~klotho.tonos.types.cent`.
 
         Returns
         -------
         Pitch
             A new Pitch at ``freq * factor``, preserving the partial.
+
+        Raises
+        ------
+        TypeError
+            If *interval* is a bare float (or numpy float or ``Decimal``):
+            it could be cents or a ratio. Write ``cent(x)`` or ``ratio(x)``.
+        ValueError
+            If the ratio is zero or negative. For undertones use ``1/n``.
 
         Examples
         --------
@@ -307,13 +397,11 @@ class Pitch:
         >>> Pitch('C4').transpose(cent(-500))
         Pitch(G3, 196.00 Hz)
         """
-        from ..types import Cent, Ratio
-        if isinstance(interval, Cent):
-            factor = 2.0 ** (float(interval.magnitude) / 1200.0)
-        elif isinstance(interval, Ratio):
-            factor = float(interval.magnitude)
+        kind, value = _transposition_interval(interval)
+        if kind == 'cents':
+            factor = 2.0 ** (value / 1200.0)
         else:
-            factor = float(Fraction(interval))
+            factor = float(value)
         return Pitch.from_freq(self.freq * factor, partial=self.partial)
 
     def equave_shift(self, n: int, equave: Union[int, Fraction, str] = '2/1') -> 'Pitch':
@@ -336,7 +424,13 @@ class Pitch:
         >>> Pitch('C4').equave_shift(1)
         Pitch(C5, 523.25 Hz)
         """
-        return self.transpose(Fraction(equave) ** n)
+        factor = Fraction(equave) ** n
+        if not isinstance(factor, Fraction):
+            # A float n makes Fraction ** n a float; the unit is still a ratio,
+            # so say so rather than trip transpose's bare-float refusal.
+            from ..types import ratio
+            factor = ratio(factor)
+        return self.transpose(factor)
 
     def at_octave(self, octave: int) -> 'Pitch':
         """

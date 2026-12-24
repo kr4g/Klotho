@@ -222,7 +222,7 @@ class Chord(EquaveCyclicMixin, RelativePitchCollection):
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns
@@ -641,7 +641,7 @@ class Voicing(RelativePitchCollection):
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns
@@ -905,7 +905,7 @@ class ChordSequence:
 
         Parameters
         ----------
-        interval : Fraction, int, float, str, Ratio, or Cent
+        interval : Fraction, int, str, Ratio, or Cent
             The transposition interval, as in :meth:`Pitch.transpose`.
 
         Returns
