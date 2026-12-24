@@ -190,6 +190,10 @@ class Pattern:
     -- see :meth:`CompositionalUnit.set_pfields`. So ``Pattern([60, 64, 67])``
     cycles three notes while ``Pattern((60, 64, 67))`` repeats one three-note
     chord.
+
+    With ``end`` given, the pattern plays through once and then emits ``end``
+    on every later step (or steps through ``end`` if it is a Pattern). Any
+    value but ``False`` and ``None`` counts, ``0`` included.
     """
 
     def __init__(self, iterable, end=False):
@@ -218,7 +222,7 @@ class Pattern:
 
     @property
     def end(self):
-        """The terminal value (or Pattern) emitted after one full cycle, or ``False`` to cycle forever."""
+        """The terminal value (or Pattern) emitted after one full cycle, or ``False``/``None`` to cycle forever."""
         return self._end
 
     @property
@@ -274,7 +278,7 @@ class Pattern:
         child_restore(self._root, state['root'])
 
     def _next_value(self):
-        if self._current >= self._pattern_length and self._end:
+        if self._current >= self._pattern_length and not (self._end is False or self._end is None):
             return next(self._end) if isinstance(self._end, Pattern) else self._end
         value = _advance_runtime(self._root)
         self._current += 1

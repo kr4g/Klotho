@@ -948,10 +948,10 @@ class TestPattern:
         vals = [next(pat) for _ in range(6)]
         assert vals == [10, 20, 30, 10, 20, 30]
 
-    def test_end_zero_is_falsy_loops(self):
+    def test_end_zero_is_a_terminal_value(self):
         pat = Pattern([10, 20, 30], end=0)
         vals = [next(pat) for _ in range(6)]
-        assert vals == [10, 20, 30, 10, 20, 30]
+        assert vals == [10, 20, 30, 0, 0, 0]
 
     def test_end_with_sentinel(self):
         STOP = object()
@@ -1016,10 +1016,10 @@ class TestPattern:
         vals = [next(pat) for _ in range(6)]
         assert vals == [10, 20, 30, 10, 20, 30]
 
-    def test_end_zero_is_falsy_loops(self):
+    def test_end_zero_is_a_terminal_value(self):
         pat = Pattern([10, 20, 30], end=0)
         vals = [next(pat) for _ in range(6)]
-        assert vals == [10, 20, 30, 10, 20, 30]
+        assert vals == [10, 20, 30, 0, 0, 0]
 
     def test_end_with_sentinel(self):
         STOP = object()
