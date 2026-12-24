@@ -645,7 +645,11 @@ class GraphCore:
 
         new_graph._rx = self._copy_rx(self._rx)
         new_graph._meta = copy.deepcopy(self._meta, memo)
-        new_graph._structure_version = 0
+        # Carried, not restarted: an owner is deep-copied together with what
+        # it has cached under this number. From zero, the copy came back to
+        # the source's number after a few edits and served the source's event
+        # table as its own (LAYER-23).
+        new_graph._structure_version = self._structure_version
         self._copy_own_state(new_graph)
 
         return new_graph
