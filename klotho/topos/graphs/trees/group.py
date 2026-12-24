@@ -58,11 +58,25 @@ def refactor_children(subdivs:tuple, factors:tuple) -> tuple:
         A new nested tuple with the same shape as *subdivs* but with leaf
         values taken sequentially from *factors*.
 
+    Raises
+    ------
+    ValueError
+        If *factors* does not have exactly one value per leaf.
+
     Examples
     --------
     >>> refactor_children((3, (2, 1), 4), (10, 20, 30, 40))
     (10, (20, 30), 40)
     """
+    factors = tuple(factors)
+    leaves = len(factor_children(subdivs))
+    if len(factors) != leaves:
+        raise ValueError(
+            f"refactor_children needs one value per leaf: {subdivs!r} has "
+            f"{leaves} leaves, and factors has {len(factors)} values: "
+            f"{factors!r}."
+        )
+
     def _refactor(subdivs, index):
         result = []
         for element in subdivs:
@@ -149,7 +163,7 @@ def rotate_children(subdivs: tuple, n: int = 1, preserve_signs: bool = False) ->
     -------
     tuple
         A new nested tuple with the same shape as *subdivs* and rotated
-        leaf values.
+        leaf values. A tuple with no leaves is returned as it is.
 
     Examples
     --------
@@ -159,6 +173,9 @@ def rotate_children(subdivs: tuple, n: int = 1, preserve_signs: bool = False) ->
     >>> rotate_children((1, (-2, 3), -4), preserve_signs=True)
     (2, (-3, 4), -1)
     """
+    if not factor_children(subdivs):
+        return subdivs
+
     if not preserve_signs:
         factors = factor_children(subdivs)
         n = n % len(factors)
@@ -214,7 +231,14 @@ class Group(tuple):
     ----------
     G : tuple
         A two-element tuple ``(D, S)`` where *D* is a numeric duration and
-        *S* is a subdivision value or nested tuple of subdivisions.
+        *S* is a subdivision value or nested tuple of subdivisions. A tuple
+        inside *S* is itself such a pair. Elements after the second are
+        ignored.
+
+    Raises
+    ------
+    ValueError
+        If *G*, or a tuple inside *S*, has fewer than two elements.
 
     Examples
     --------
@@ -226,6 +250,13 @@ class Group(tuple):
     """
 
     def __new__(cls, G):
+        if isinstance(G, (tuple, list)) and len(G) < 2:
+            raise ValueError(
+                f"a Group is a (D, S) pair, a duration and its subdivisions, "
+                f"such as (4, (1, 2, 1)); got {G!r} with {len(G)} "
+                f"element{'' if len(G) == 1 else 's'}. A leaf is a plain "
+                f"number, not a tuple."
+            )
         if isinstance(G, tuple):
             D = G[0]
             S = G[1]

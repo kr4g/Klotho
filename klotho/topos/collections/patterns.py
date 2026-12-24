@@ -136,6 +136,9 @@ def permute_list(lst:tuple, pt:int, preserve_signs:bool=False) -> tuple:
     rather than the full table. Same treatment -- the figures are the
     oracle, not the pseudocode.)
     '''
+    if not lst:
+        return lst
+
     if not preserve_signs:
         pt = pt % len(lst)
         return lst[pt:] + lst[:pt]
@@ -573,7 +576,8 @@ def nested_chain(elements):
     Returns
     -------
     tuple
-        A valid group with a nested chain structure.
+        A valid group with a nested chain structure, or ``()`` for no
+        elements.
 
     Examples
     --------
@@ -581,7 +585,7 @@ def nested_chain(elements):
     (1, (2, 3, 4, 5))
     '''
     if not elements:
-        return None
+        return ()
     
     if len(elements) == 1:
         return (elements[0], ())
@@ -603,7 +607,7 @@ def alternate_sequence(elements):
     Returns
     -------
     tuple
-        A valid group with alternating elements.
+        A valid group with alternating elements, or ``()`` for no elements.
 
     Examples
     --------
@@ -611,7 +615,7 @@ def alternate_sequence(elements):
     (1, (2, 4, 3, 5))
     '''
     if not elements:
-        return None
+        return ()
     
     if len(elements) == 1:
         return (elements[0], ())

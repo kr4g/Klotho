@@ -470,8 +470,8 @@ subdivisions.  Provides `.D` and `.S` properties plus helper functions:
 
 | Function | Purpose |
 |---|---|
-| `factor_children` | Multiply all children by a factor |
-| `refactor_children` | Normalize children to a new sum |
+| `factor_children` | Flatten a nested tuple into its leaf values |
+| `refactor_children` | Put a flat list of values, one per leaf, into the same nesting |
 | `get_signs` | Extract the sign of each child |
 | `get_abs` | Absolute value of each child |
 | `rotate_children` | Cyclic rotation of subdivision list |
@@ -567,7 +567,8 @@ Pure static methods for mathematical set operations:
 ### 5.2 `Sieve`
 
 Implements Xenakis-style sieves — modular-arithmetic pitch/rhythm
-filters composed with logical operations (`&`, `|`, `^`, `~`).
+filters composed with logical operations (`&`, `|`, `^`, `~`).  The
+residue is reduced modulo the modulus, so any member of the class names it.
 
 ### 5.3 `GenCol`
 
@@ -592,7 +593,8 @@ extends it.
 ### 5.5 `PartitionSet`
 
 A plain (non-graph) class.  Generates all partitions of an integer *n*
-into exactly *k* parts and computes structural features.  Key
+into exactly *k* parts and computes structural features; with `k > n`
+there are none and `partitions` is `()`.  Key
 properties: `data` (pandas DataFrame with `partition`, `unique_count`,
 `span`, `variance` columns), `partitions`, `mean`.
 
@@ -629,7 +631,7 @@ from.  All return plain nested tuples, ready to pass as `subdivisions`.
 | `iso_pairs(*lists)` | Cyclic tuples across any number of lists |
 | `substitute(elements)` | Haddad's rhythmic substitution (§2.3.6, *« De la substitution »* — "On substitution"): each element becomes the head of a `(D, S)` pair whose tail holds the **single** next element, circularly.  Every resulting group has exactly one child |
 | `pair_adjacent(elements)` | **Not Haddad's** — Klotho's own width-2 variant of the same idea.  Kept distinct on purpose; do not read it as the thesis operation |
-| `nested_chain(elements)` | Nested chain structure |
+| `nested_chain(elements)` | The first element over all the others: `(e0, (e1, e2, ...))` |
 | `alternate_sequence(elements)` | Elements alternate between head and tail |
 
 Both `autoref` and `autoref_rotmat` accept **one** list, or **two lists
