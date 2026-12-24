@@ -1,4 +1,5 @@
 import numpy as np
+from collections.abc import Set as AbstractSet
 from itertools import combinations
 import pandas as pd
 import math
@@ -683,7 +684,14 @@ class GenCol:
     period : Union[str, int, float, Fraction], optional
         The period of equivalence (default is 2).
     iterations : int, optional
-        Number of times to apply the generator (default is 12).
+        Number of times to apply the generator (default is 7).
+
+    Raises
+    ------
+    ValueError
+        If the generator is not positive or the period is not above 1: no
+        amount of multiplying by the period brings such a value into
+        ``[1, period)``.
 
     Attributes
     ----------
@@ -723,6 +731,10 @@ class GenCol:
         """
         self._generator = Fraction(generator)
         self._period = Fraction(period)
+        if self._generator <= 0:
+            raise ValueError(f"generator must be positive, got {generator!r}")
+        if self._period <= 1:
+            raise ValueError(f"period must be greater than 1, got {period!r}")
         self._iterations = iterations
         self._collection = self._generate()
         
@@ -782,13 +794,16 @@ class GenCol:
         Returns
         -------
         list of Fraction
-            The collection values reduced to within the period range.
+            Each collection value moved by whole periods into
+            ``[1, period)``, in the order it was generated.
         """
         normalized = []
         for value in self._collection:
             current = value
             while current >= self._period:
                 current /= self._period
+            while current < 1:
+                current *= self._period
             normalized.append(current)
         return normalized
     
@@ -851,6 +866,31 @@ class GenCol:
 # Combination Sets (CS)
 # ---------------------
 
+class _OrderedCombos(AbstractSet):
+    """A read-only set that iterates and prints in the order it was given.
+
+    A built-in ``set`` of strings iterates in an order that changes from one
+    Python process to the next, so anything printed or generated from it did.
+    """
+
+    __slots__ = ('_items',)
+
+    def __init__(self, items=()):
+        self._items = dict.fromkeys(items)
+
+    def __contains__(self, item):
+        return item in self._items
+
+    def __iter__(self):
+        return iter(self._items)
+
+    def __len__(self):
+        return len(self._items)
+
+    def __repr__(self):
+        return '{' + ', '.join(map(repr, self._items)) + '}'
+
+
 class CombinationSet(GraphCore):
     """
     A combinatorial set generating all r-combinations from a set of factors.
@@ -872,8 +912,9 @@ class CombinationSet(GraphCore):
         The sorted tuple of input factors.
     rank : int
         The size of each combination.
-    combos : set
-        The set of all r-combinations from the factors.
+    combos : collections.abc.Set
+        All r-combinations of the factors: a read-only set, iterated in
+        sorted order.
     factor_to_alias : dict
         Mapping from factors to symbolic aliases.
     alias_to_factor : dict
@@ -891,8 +932,8 @@ class CombinationSet(GraphCore):
     Create combinations with default parameters:
     
     >>> cs = CombinationSet()  # Uses ('A', 'B', 'C', 'D') with r=2
-    >>> sorted(cs.combos)
-    [('A', 'B'), ('A', 'C'), ('A', 'D'), ('B', 'C'), ('B', 'D'), ('C', 'D')]
+    >>> cs.combos
+    {('A', 'B'), ('A', 'C'), ('A', 'D'), ('B', 'C'), ('B', 'D'), ('C', 'D')}
     """
     def __init__(self, factors:tuple = ('A', 'B', 'C', 'D'), r:int = 2):
         """
@@ -908,7 +949,7 @@ class CombinationSet(GraphCore):
         super().__init__()
         self._factors = tuple(sorted(factors))
         self._r = r
-        self._combos = set(combinations(self._factors, self._r))
+        self._combos = _OrderedCombos(combinations(self._factors, self._r))
         self._factor_aliases = {f: sp.Symbol(chr(65 + i)) for i, f in enumerate(self._factors)}
         self._build_graph()
 
@@ -939,12 +980,13 @@ class CombinationSet(GraphCore):
     @property
     def combos(self):
         """
-        The set of all r-combinations from the factors.
+        All r-combinations of the factors, as a read-only set.
         
         Returns
         -------
-        set
-            All possible combinations of size r from the factors.
+        collections.abc.Set
+            Iterates in sorted order, the same in every session. Use
+            ``set(cs.combos)`` for a set of your own to change.
         """
         return self._combos
     
@@ -1020,7 +1062,7 @@ class PartitionSet:
     A set of integer partitions with computed structural features.
 
     This class generates all partitions of an integer n into exactly k parts
-    and analyzes their structural properties (unique counts, span, variance).
+    and analyzes their structural properties (unique count, span, population variance).
 
     Parameters
     ----------
@@ -1075,6 +1117,14 @@ class PartitionSet:
         pandas.DataFrame
             DataFrame with columns for partition, unique_count, span, and variance.
         """
+        n, parts = self._n, self._k
+
+        def variance(current):
+            # Population variance from integers: one division, so partitions
+            # whose variances are equal get the same float and a later sort
+            # key still decides between them.
+            return (parts * sum(x * x for x in current) - n * n) / (parts * parts)
+
         def backtrack(remaining: int, k: int, start: int, current: tuple) -> list:
             if k == 0:
                 if remaining == 0:
@@ -1082,7 +1132,7 @@ class PartitionSet:
                         'partition': current,
                         'unique_count': len(set(current)),
                         'span': max(current) - min(current),
-                        'variance': np.var(current)
+                        'variance': variance(current)
                     }]
                 return []
             
