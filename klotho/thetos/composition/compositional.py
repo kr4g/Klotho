@@ -223,9 +223,9 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
     def _instrument_announcements_held(self):
         """Bind several nodes, then announce once.
 
-        ``UC.set_instrument`` writes a whole selection and resplits at the
-        end. Without this, the per-node door below would announce inside that
-        loop and split the overlay against a HALF-BOUND selection, once per
+        ``UC.set_instrument`` and ``UC.set_mfields`` write a whole selection
+        and resplit at the end. Without this, the per-node doors below would
+        announce inside that loop and split the overlay against a HALF-BOUND selection, once per
         node.
         """
         self._suppress_instrument_announce = getattr(
@@ -234,6 +234,22 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
             yield
         finally:
             self._suppress_instrument_announce -= 1
+
+    def set_mfields(self, node, **kwargs):
+        """Write meta fields at *node*, then announce a change of voice.
+
+        ``group`` (the track) and ``speaker`` are half of what an overlay
+        takes for "the same instrument", so writing either can cut a slur or
+        a control envelope, exactly as :meth:`set_instrument` can. The unit's
+        own ``set_mfields`` did that and this door did not: a slur drawn
+        across two notes then reached playback spanning two tracks, and the
+        second note sounded on the first one's (AUD-51, SLUR-A7).
+        """
+        result = super().set_mfields(node, **kwargs)
+        if (not getattr(self, '_suppress_instrument_announce', 0)
+                and ('group' in kwargs or 'speaker' in kwargs)):
+            self._announce_leaf_surface_change()
+        return result
 
     def set_instrument(self, node, instrument):
         """Bind an instrument at *node*, then announce the surface change.
@@ -2865,13 +2881,14 @@ class CompositionalUnit(TemporalUnit):
         static_fields = {k: v for k, v in kwargs.items()
                         if k not in distributable_fields}
 
-        if static_fields:
-            with self._rt.batch_writes():
-                for n in targets:
-                    self._rt.set_mfields(n, **static_fields)
+        with self._rt._instrument_announcements_held():
+            if static_fields:
+                with self._rt.batch_writes():
+                    for n in targets:
+                        self._rt.set_mfields(n, **static_fields)
 
-        if distributable_fields:
-            self._distribute_to_targets(targets, distributable_fields, include_rests, setter='mfields')
+            if distributable_fields:
+                self._distribute_to_targets(targets, distributable_fields, include_rests, setter='mfields')
         if 'group' in kwargs or 'speaker' in kwargs:
             # ``group`` is half of the overlay identity (ruling six: the
             # scheduler re-points the out bus by group), so changing it is an
@@ -5170,7 +5187,10 @@ class CompositionalUnit(TemporalUnit):
         # itself -- it only has to hold the envelope REBAKE open until the
         # pfield copy below is done, or the copy would overwrite the values
         # the rebake just wrote.
-        with self._deferred_envelope_rebakes():
+        # The copied mfields repeat what the notes already had, so they are no
+        # change of voice and announce none.
+        with (self._deferred_envelope_rebakes(),
+              self._rt._instrument_announcements_held()):
             self._rt.subdivide(nodes if len(nodes) > 1 else nodes[0], S)
             self._invalidate_timing_cache()
             for n, (pfields, mfields) in held.items():
