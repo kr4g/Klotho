@@ -196,6 +196,8 @@ Good to know
   ``play(score, ring_time=12)``.
 * **Stems.** ``play(score, record=True)`` can record one file for each track that goes to ``main``, shared effects and
   groups included. Added together they are what enters ``main``.
+* **Files without the browser.** ``render(score, 'piece.wav', stems=True)`` (``from klotho import render``) writes the mix
+  and the stems in one go. It needs SuperCollider on the computer.
 * **Speaker arrays.** A track declared with ``speakers=`` does not take these settings yet.
 * **Outside the browser.** ``Score.write`` stores the mixer settings in the file (``meta.mixer``); a player that does
   not know them plays the notes without them.
