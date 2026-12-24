@@ -51,10 +51,10 @@ import math
 import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
-from ..types import Bpm
 from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
+from klotho.chronos.utils.beat import _check_bpm
 
 from enum import Enum
 import pandas as pd
@@ -88,6 +88,20 @@ class ProlatioTypes(Enum):
     RESTYPES    = {'r', 'rest', 'silence'}
     PULSTYPES   = {'p', 'pulse', 'phase'}
     SUBTYPES    = {'s', 'subdivision', 'subdivisions'}
+
+
+def _type_of_tuple(prolatio):
+    """The type of a prolatio written as a tuple.
+
+    A unit rebuilt from its own ``prolationis`` (``modulate_tempo``,
+    ``flatten``, ``ut * k``) arrives here with ``(-1,)`` or ``(1,)``, which
+    are the trees that ``'r'`` and ``'d'`` build, so they carry the same
+    types: one rest, or one note, over the whole measure. A tuple of one
+    float is a tie, not a note, and stays a SUBDIVISION.
+    """
+    if len(prolatio) == 1 and isinstance(prolatio[0], numbers.Integral):
+        return ProlatioTypes.REST if prolatio[0] < 0 else ProlatioTypes.DURATION
+    return ProlatioTypes.SUBDIVISION
 
 
 class TemporalMeta(type):
@@ -857,43 +871,6 @@ class Chronon(metaclass=TemporalMeta):
         return self.__str__()
 
 
-def _check_bpm(bpm):
-    """Return *bpm* as a positive, finite real number, or refuse it by name.
-
-    A numeric string is read (``'120'`` -> ``120``): a value typed into a
-    form field arrives as text. A non-positive tempo used to build a unit
-    that ran backwards while its event table looked right (AUD-17), and a
-    value that is no number failed later, inside the timing code, without
-    naming ``bpm`` (TEMPO-6, WARN-7).
-    """
-    value = bpm.magnitude.item() if isinstance(bpm, Bpm) else bpm
-    if isinstance(value, str):
-        try:
-            value = Fraction(value)
-        except (ValueError, ZeroDivisionError):
-            raise ValueError(
-                f"bpm must be a number of beats per minute; got {bpm!r}"
-            ) from None
-        value = value.numerator if value.denominator == 1 else float(value)
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(
-            f"bpm must be a number of beats per minute; got "
-            f"{type(bpm).__name__}: {bpm!r}"
-        )
-    if value == 0:
-        raise ValueError(
-            "bpm cannot be zero -- nothing is inferred from it. "
-            "Omit bpm for the default (60)."
-        )
-    if not 0 < value < float('inf'):
-        raise ValueError(
-            f"bpm must be positive and finite; got {bpm!r}. A negative tempo "
-            f"runs the unit backwards, which is not a passage a player could "
-            f"read."
-        )
-    return value
-
-
 def _check_beat(beat):
     """Return *beat* as a positive ``Fraction``, or refuse it by name."""
     try:
@@ -1646,7 +1623,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                         "for a rest. (A nested empty group -- the (1, ()) "
                         "pair inside (1, (1, ())) -- is still accepted.)"
                     )
-                self._type = ProlatioTypes.SUBDIVISION
+                self._type = _type_of_tuple(prolatio)
                 return tree_cls(span = span, meas = tempus, subdivisions = prolatio)
             
             case str():
@@ -1677,12 +1654,18 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                         )
                     
                     case _:
-                        raise ValueError(f'Invalid string: {prolatio}')
+                        raise ValueError(
+                            f"prolatio must be 'd' (one note), 'r' (one "
+                            f"rest), 'p' (one note per pulse) or a tuple of "
+                            f"proportions; got {prolatio!r}. A step pattern "
+                            f"is a tuple too, 1 for a note and -1 for a "
+                            f"rest: (1, -1, -1, 1)."
+                        )
             
             case _:
                 raise ValueError(
-                    f"prolatio must be a tuple of proportions or one of 'd', "
-                    f"'r', 'p' and 's'; got {type(prolatio).__name__}: "
+                    f"prolatio must be a tuple of proportions, or 'd', 'r' "
+                    f"or 'p'; got {type(prolatio).__name__}: "
                     f"{prolatio!r}. Three equal parts are (1, 1, 1), or "
                     f"(1,) * 3; tuple(x) turns a list into one."
                 )
