@@ -6,6 +6,7 @@ from math import lcm as _lcm
 import copy
 from .temporal import TemporalMeta, TemporalUnit, TemporalUnitSequence, TemporalBlock, RhythmTree, Meas
 from klotho.chronos.utils import beat_duration
+from klotho.chronos.rhythm_trees.rhythm_tree import _check_meas
 from klotho.chronos.rhythm_trees.algorithms import (
     decompose as _rt_decompose,
     fuse as _rt_fuse,
@@ -1451,7 +1452,7 @@ def modulate_tempo(ut: Union[TemporalUnit, 'CompositionalUnit'], beat: Union[Fra
             bpm=bpm
         )
 
-def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tempus: Union[Meas, Fraction, float, str]) -> Union[TemporalUnit, 'CompositionalUnit']:
+def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tempus: Union[Meas, Fraction, str]) -> Union[TemporalUnit, 'CompositionalUnit']:
     """
     Create a new unit with specified tempus, preserving the original duration.
 
@@ -1472,7 +1473,7 @@ def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tem
         The original temporal unit.
     span : int
         The new span value.
-    tempus : Meas, Fraction, float, or str
+    tempus : Meas, Fraction, or str
         The new time signature.
 
     Returns
@@ -1482,8 +1483,7 @@ def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tem
     """
     from klotho.thetos.composition.compositional import CompositionalUnit
     
-    if not isinstance(tempus, Meas):
-        tempus = Meas(tempus)
+    tempus = _check_meas(tempus, 'tempus')
     
     ratio = beat_duration((tempus * span).to_fraction(), ut.bpm, ut.beat) / beat_duration((ut.tempus * ut.span).to_fraction(), ut.bpm, ut.beat)
 

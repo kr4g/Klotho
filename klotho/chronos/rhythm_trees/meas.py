@@ -245,6 +245,17 @@ class Meas:
                     return False
             case _:
                 return NotImplemented
+
+    def __hash__(self):
+        """Hash of the rational value.
+
+        Equal signatures hash equal, and so do an equal ``Fraction`` or
+        ``int`` (``Meas('4/4') == 1``). ``4/4`` and ``2/2`` share a hash and
+        stay two keys, because they are not equal. A string is equal to the
+        signature it spells but is a different key: look up ``Meas('3/4')``,
+        not ``'3/4'``.
+        """
+        return hash(self.to_fraction())
     
     def __abs__(self):
         return Meas(abs(self._numerator), abs(self._denominator))
@@ -301,7 +312,7 @@ class Meas:
         -------
         Meas
         """
-        return Meas(self.to_fraction().limit_denominator())
+        return Meas(self.to_fraction())
     
     def __str__(self):
         return f'{self._numerator}/{self._denominator}'
