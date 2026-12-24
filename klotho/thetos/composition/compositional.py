@@ -278,11 +278,13 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
     def batch_writes(self):
         """See :meth:`GraphCore.batch_writes`. A run of changes of voice cuts
         slurs and envelopes once, against the voices as they end up."""
-        with super().batch_writes():
-            yield self
-        if self._voice_changed_in_batch and not self._write_batch_depth:
-            self._voice_changed_in_batch = False
-            self._announce_leaf_surface_change()
+        try:
+            with super().batch_writes():
+                yield self
+        finally:
+            if self._voice_changed_in_batch and not self._write_batch_depth:
+                self._voice_changed_in_batch = False
+                self._announce_leaf_surface_change()
 
     def set_instrument(self, node, instrument):
         """Bind an instrument at *node*, then announce the surface change.
@@ -1449,8 +1451,9 @@ def _unit_to_pfield(key, value):
 def _coerce_set_pfield_value(key, value):
     """Set-time normalization of a pfield value.
 
-    - NumPy scalars become Python scalars; NumPy arrays are rejected
-      (ambiguous: a tuple means a chord/poly value, a Pattern cycles).
+    - NumPy scalars become Python scalars; NumPy arrays and lists are
+      rejected (ambiguous: a tuple means a chord/poly value, a Pattern
+      cycles). A list was stored, and refused when it was played.
     - For the ``freq`` key: a pitch-name string becomes a :class:`Pitch`
       (parsed eagerly so typos fail at set time); a ``Chord``/``Voicing``
       becomes a tuple of its member Pitches (a chord); any other pitch
@@ -1470,9 +1473,10 @@ def _coerce_set_pfield_value(key, value):
         value = _unit_to_pfield(key, value)
     if isinstance(value, _np.generic):
         return value.item()
-    if isinstance(value, _np.ndarray):
+    if isinstance(value, (_np.ndarray, list)):
+        what = 'list' if isinstance(value, list) else 'numpy array'
         raise TypeError(
-            f"set_pfields got a numpy array for '{key}'; use a tuple for a "
+            f"set_pfields got a {what} for '{key}'; use a tuple for a "
             f"chord/poly value, or Pattern([...]) to cycle values across nodes"
         )
     if key == 'freq':
@@ -2974,7 +2978,7 @@ class CompositionalUnit(TemporalUnit):
         **kwargs
             Parameter field names and values. Value types:
 
-            - Scalar: set directly on target node(s) (includes tuples, lists, or any non-callable/non-Pattern value)
+            - Scalar: set directly on target node(s) (includes tuples, or any non-callable/non-Pattern value)
             - Callable: evaluated once per target node. It receives the
               node's DistributionContext if it has a positional parameter
               without a default (``lambda c: ...``, ``lambda c, ch=ch: ...``),
@@ -4642,18 +4646,11 @@ class CompositionalUnit(TemporalUnit):
         A baked envelope keeps a silenced note, and nothing under it moves.
         """
         for env_id, desc in list(self._control_envelopes.items()):
-            touched = False
-            if desc["leaf_subset"] is not None:
-                if self._leaf_subset_intersects(desc["leaf_subset"], affected_leaves):
-                    desc["leaf_subset"] = self._leaf_subset_subtract(
-                        desc["leaf_subset"], affected_leaves
-                    )
-                    touched = True
-            else:
-                anchor_leaves = set(self._rt.subtree_leaves(desc["anchor_node"]))
-                if anchor_leaves.intersection(affected_leaves):
-                    touched = True
-            if not touched:
+            # A silenced note keeps its place: resolving skips rests, and it is
+            # under the envelope again when it sounds again.
+            governed = (desc["leaf_subset"] if desc["leaf_subset"] is not None
+                        else self._rt.subtree_leaves(desc["anchor_node"]))
+            if not self._leaf_subset_intersects(governed, affected_leaves):
                 continue
             if not self._resolve_control_envelope_leaves(desc):
                 warnings.warn(
@@ -4731,6 +4728,8 @@ class CompositionalUnit(TemporalUnit):
             {mapping[n] for n in leaves if n in mapping},
             {mapping[n]: mapping[h] for n, h in heads.items()
              if n in mapping and h in mapping})
+        self._grew_under = {mapping[n]: overlays for n, overlays
+                            in self._grew_under.items() if n in mapping}
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
         self._remap_control_envelopes(mapping)
@@ -4763,6 +4762,16 @@ class CompositionalUnit(TemporalUnit):
 
     #: For a unit saved before this was kept: every note counts as new.
     _surface_before = (frozenset(), {})
+
+    #: ``{group: {overlay, ...}}`` for every group that was a single note under
+    #: a slur ``('slur', id)`` or an envelope ``('envelope', id)`` when it
+    #: grew. The overlay was drawn over that note whole, so whatever else
+    #: grows there is under it too, at the edges as well.
+    _grew_under = {}
+
+    def _record_growth(self, group, overlay):
+        self._grew_under = {**self._grew_under, group:
+                            self._grew_under.get(group, frozenset()) | {overlay}}
 
     def _read_surface(self):
         """The leaves, and the head of every tie continuation among them."""
@@ -4818,6 +4827,7 @@ class CompositionalUnit(TemporalUnit):
                     members.append(target)
                     held[target] = slur_id
                 else:
+                    self._record_growth(target, ('slur', slur_id))
                     members.extend(self._rt.subtree_leaves(target))
             resolved[slur_id] = members
 
@@ -4853,9 +4863,9 @@ class CompositionalUnit(TemporalUnit):
             # ``leaf_nodes[0]`` and ``leaf_nodes[-1]``, so a spec stored out
             # of order puts the arc's markers on the wrong notes (SLUR-A3).
             #
-            # ``eligible``: when the edit can say what it placed
-            # (``move_subtree`` can), a note may arrive as growth only if the
-            # edit placed its head or its head was already under THIS arc --
+            # ``eligible``: a note may arrive as growth only if the edit placed
+            # it (``move_subtree`` says what it carried; any other edit is
+            # compared with the surface before it) or placed its head or its head was already under THIS arc --
             # a member, or the tie tail of one. (Judged at the head: a tie
             # group is one note.) A move REORDERS notes that already existed,
             # so it can leave a note the composer never slurred between two
@@ -4881,7 +4891,9 @@ class CompositionalUnit(TemporalUnit):
             kept = self._absorb_leaves_grown_inside(
                 [n for n in kept if n in leaf_index], leaf_index,
                 eligible=self._growth_eligible(
-                    self._slur_specs[slur_id]['leaf_nodes']))
+                    mapping[n] for n in self._slur_specs[slur_id]['leaf_nodes']
+                    if n in mapping),
+                overlay=('slur', slur_id))
             # Tie groups are atomic for slur membership (07_TIES_CHARTER
             # sect 8): a continuation is part of the head's sound and can
             # never be a member. ``apply_slur`` snaps; this heal never did,
@@ -4946,11 +4958,13 @@ class CompositionalUnit(TemporalUnit):
             )
 
     def _growth_eligible(self, authored):
-        """The notes an edit may hand an overlay as growth.
+        """``(eligible, tails)``: the notes an edit may hand an overlay as
+        growth, and those among them that were under it all along.
 
         The notes it placed: those ``move_subtree`` says it carried, or, for
-        every other edit, the ones that were not on the surface before it; the notes the overlay held before it (``authored``,
-        its pre-edit members), and the tie tails of those as the surface
+        every other edit, the ones that were not on the surface before it.
+        The notes the overlay held before it (``authored``, its pre-edit
+        members, by the ids they have now), and the tie tails of those as the surface
         stood before the edit: "already under this overlay" is the half a
         set of placed leaves cannot say.
 
@@ -4973,12 +4987,12 @@ class CompositionalUnit(TemporalUnit):
         authored = tuple(authored or ())
         eligible = set(placed).union(authored)
         authored_set = set(authored)
-        eligible.update(continuation
-                        for continuation, head in heads_before.items()
-                        if head in authored_set)
-        return eligible
+        tails = {continuation
+                 for continuation, head in heads_before.items()
+                 if head in authored_set}
+        return eligible | tails, tails
 
-    def _absorb_leaves_grown_inside(self, members, leaf_index, eligible=None):
+    def _absorb_leaves_grown_inside(self, members, leaf_index, eligible, overlay):
         """Take in a leaf that appeared INSIDE music this overlay covers.
 
         Used by BOTH overlays. The arc language below is written for slurs
@@ -5054,8 +5068,11 @@ class CompositionalUnit(TemporalUnit):
         brackets happened to fall -- which is the exact failure this whole
         chunk exists to remove.
         """
-        if len(members) < 2:
+        groups = {n for n, overlays in self._grew_under.items()
+                  if overlay in overlays}
+        if not members or (len(members) < 2 and not groups):
             return members
+        eligible, tails = eligible
         head_of = {}
         for group in self._rt.tie_groups:
             for continuation in group[1:]:
@@ -5134,13 +5151,16 @@ class CompositionalUnit(TemporalUnit):
         # leaf the composer looked at and did not select, and the two are
         # structurally identical. Newness is not derivable from the mapping
         # -- the announcement passes an identity mapping over the post-edit
-        # nodes -- so the one verb that can say what it placed says it
-        # through ``eligible``: ``move_subtree``, which reorders leaves that
-        # already existed and is therefore the verb that can leave a note
-        # the composer did not select BETWEEN members (SLUR-A2). Both halves
-        # pass it, through ``_growth_eligible`` (the envelope half since F32).
-        # Every other edit is compared with the surface before it. ABSORB-1
-        # is still open: that surface is what closing it needs.
+        # nodes -- so it comes in through ``eligible``. ``move_subtree``,
+        # which reorders leaves that already existed and can leave a note the
+        # composer did not select BETWEEN members (SLUR-A2), says what it
+        # carried; every other edit is compared with the surface before it.
+        #
+        # Newness alone does not open the edges: a note added beside a slurred
+        # pair is new and was not selected. What opens them is ``groups``, the
+        # groups that were one member of this overlay before they grew
+        # (ABSORB-1): three notes added one by one under a slurred note are
+        # what that note became, wherever in the arc it stood.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -5153,14 +5173,21 @@ class CompositionalUnit(TemporalUnit):
             # this overlay was already sounding, outside it, before the
             # edit: the composer saw it and did not select it, so it is
             # never growth. Judged at the head -- a tie group is one note
-            if (eligible is not None
-                    and head_of.get(leaf, leaf) not in eligible):
+            if head_of.get(leaf, leaf) not in eligible:
                 continue
             parent = self._rt.parent(leaf)
             if parent is None:
                 continue
-            if not low < i < high:
+            # Emptied, and one note again; or cut loose from the member it was
+            # tied to, by a rest between them.
+            if leaf in groups or (leaf in tails and leaf not in head_of):
+                newcomers.append(leaf)
                 continue
+            if not low < i < high:
+                while parent is not None and parent not in groups:
+                    parent = self._rt.parent(parent)
+                if parent is None:
+                    continue
             siblings = sounding_under.get(parent)
             if siblings is None:
                 siblings = [n for n in self._rt.subtree_leaves(parent)
@@ -5316,8 +5343,11 @@ class CompositionalUnit(TemporalUnit):
                 target = mapping.get(n)
                 if target is None:
                     continue
-                grown = ((target,) if target in leaf_index
-                         else tuple(self._rt.subtree_leaves(target)))
+                if target in leaf_index:
+                    grown = (target,)
+                else:
+                    self._record_growth(target, ('envelope', env_id))
+                    grown = self._rt.subtree_leaves(target)
                 for g in grown:
                     if g in leaf_index and g not in seen:
                         seen.add(g)
@@ -5369,7 +5399,9 @@ class CompositionalUnit(TemporalUnit):
             # ``apply_envelope`` returned naming the whole gesture.
             moved = self._absorb_leaves_grown_inside(
                 moved, leaf_index,
-                eligible=self._growth_eligible(desc["leaf_subset"]))
+                eligible=self._growth_eligible(
+                    mapping[n] for n in desc["leaf_subset"] if n in mapping),
+                overlay=('envelope', env_id))
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
             moved.sort(key=leaf_index.__getitem__)
@@ -5632,6 +5664,11 @@ class CompositionalUnit(TemporalUnit):
 
     def prune(self, node):
         """Remove a node and promote its children, healing slurs/envelopes that referenced it.
+
+        The children take the node's place. When that takes a renumbering, a
+        node id or handle kept from before can name another note (see
+        :meth:`~klotho.topos.graphs.trees.Tree.prune`); fields, instruments,
+        slurs and envelopes go with their notes.
 
         Raises ``ValueError``, changing nothing, if the unit would be left
         with a bare root (see
@@ -6107,6 +6144,7 @@ class CompositionalUnit(TemporalUnit):
         c._bind_active = set()
         c._type = self._type
         c._rt = self._rt.structural_clone()
+        c._grew_under = self._grew_under
         c._real_times = {}
         c._beat = self._beat
         c._bpm = self._bpm

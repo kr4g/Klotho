@@ -25,13 +25,21 @@ measured against this repo on 2026-08-29.
 
 The three `capture_expected_*` / `capture_parity_*` scripts additionally refuse
 if `klotho` resolved to this repository, because a baseline captured from the
-code it is meant to check is not a baseline:
+code it is meant to check is not a baseline. The reference worktree must lie
+**outside** this repository, and the script must run from inside that worktree
+(the `capture_expected_*` scripts put the current directory first on the import
+path):
 
 ```bash
-git worktree add .worktree-remote origin/main
-KLOTHO_ALLOW_REGEN=1 PYTHONPATH=.worktree-remote python scripts/capture_expected_uc_pt.py \
-    > tests/expected_uc_pt.json
+REPO=$PWD
+git worktree add ../klotho-remote origin/main
+cd ../klotho-remote
+KLOTHO_ALLOW_REGEN=1 PYTHONPATH=. python $REPO/scripts/capture_expected_uc_pt.py \
+    > $REPO/tests/expected_uc_pt.json
 ```
+
+`capture_parity_fixtures.py` puts its own checkout first on the import path, so
+as it stands the lock refuses it wherever it is run from.
 
 Then commit the regenerated file **alone**, so its diff is reviewable in
 isolation — and read that diff.

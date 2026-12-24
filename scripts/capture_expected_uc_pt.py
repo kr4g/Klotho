@@ -1,11 +1,13 @@
 """
 Capture expected UC/PT structure and events from REMOTE klotho.
 
-To capture baseline from origin/main (use remote code only):
-  PYTHONPATH=.worktree-remote python scripts/capture_expected_uc_pt.py 2>/dev/null > tests/expected_uc_pt.json
-
-Requires .worktree-remote checked out to origin/main:
-  git worktree add .worktree-remote origin/main
+To capture baseline from origin/main (use remote code only), run from a
+worktree OUTSIDE this repository (the oracle lock refuses one inside it). From
+the root of this repository:
+  REPO=$PWD
+  git worktree add ../klotho-remote origin/main
+  cd ../klotho-remote
+  KLOTHO_ALLOW_REGEN=1 PYTHONPATH=. python $REPO/scripts/capture_expected_uc_pt.py > $REPO/tests/expected_uc_pt.json
 
 Captures for each UC:
 - RT: node_data, successors, descendants, ancestors, parent, subtree_leaves,

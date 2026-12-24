@@ -1,3 +1,4 @@
+import math
 from typing import Union
 import numpy as np
 from fractions import Fraction
@@ -18,7 +19,9 @@ def seconds_to_hmsms(seconds: float, as_string=True) -> Union[str, tuple[int, in
     Parameters
     ----------
     seconds : float
-        The duration in seconds.
+        The duration in seconds. It is rounded to the nearest
+        millisecond, so 2.4 is 2 s 400 ms although the float is a little
+        less than that.
     as_string : bool, optional
         Whether to return the result as a formatted string or a tuple.
         Default is True.
@@ -27,8 +30,10 @@ def seconds_to_hmsms(seconds: float, as_string=True) -> Union[str, tuple[int, in
     -------
     str or tuple of int
         If ``as_string`` is True, a formatted string like ``'1h:01m:01s:500ms'``
-        showing non-zero units. If False, a tuple of
-        ``(hours, minutes, seconds, milliseconds)``.
+        showing non-zero units, with a leading ``-`` for a negative time.
+        If False, a tuple of ``(hours, minutes, seconds, milliseconds)``;
+        a negative time has negative hours and the rest counts up from
+        them, which :func:`hmsms_to_seconds` reads back.
 
     Examples
     --------
@@ -37,12 +42,15 @@ def seconds_to_hmsms(seconds: float, as_string=True) -> Union[str, tuple[int, in
     >>> seconds_to_hmsms(3661.5, as_string=False)
     (1, 1, 1, 500)
     """
-    h = int(seconds // 3600)
-    seconds %= 3600
-    m = int(seconds // 60)
-    seconds %= 60
-    s = int(seconds)
-    ms = int((seconds - s) * 1000)
+    # Rounded once, as a whole number of milliseconds, so that a carry
+    # reaches every unit: 59.9996 s is 1 minute, never 59 s and 1000 ms.
+    total = int(round(seconds * 1000))
+    sign = ''
+    if as_string and total < 0:
+        sign, total = '-', -total
+    s, ms = divmod(total, 1000)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
     
     if not as_string:
         return (h, m, s, ms)
@@ -55,7 +63,7 @@ def seconds_to_hmsms(seconds: float, as_string=True) -> Union[str, tuple[int, in
     parts.append(f'{s:02}s')
     parts.append(f'{ms:03}ms')
     
-    return ':'.join(parts)
+    return sign + ':'.join(parts)
   
 def hmsms_to_seconds(h:int = 0, m:int = 0, s:int = 0, ms:int = 0) -> float:
     """
@@ -111,12 +119,13 @@ def seconds_to_hmsf(seconds: float, fps: int = 30, as_string: bool = True) -> Un
     >>> seconds_to_hmsf(3661.5, fps=30, as_string=False)
     (1, 1, 1, 15)
     """
-    h = int(seconds // 3600)
-    seconds %= 3600
-    m = int(seconds // 60)
-    seconds %= 60
-    s = int(seconds)
-    f = int((seconds - s) * fps)
+    # A frame count is cut down, not rounded: at 59.99 s frame 29 is still on.
+    # The millionth of a frame is for a time written on a frame line whose
+    # float is a little less: 2.4 s at 30 fps is frame 12.
+    whole = math.floor(seconds + 1e-6 / fps)
+    f = math.floor(max(seconds - whole, 0) * fps + 1e-6)
+    m, s = divmod(whole, 60)
+    h, m = divmod(m, 60)
     
     if not as_string:
         return (h, m, s, f)

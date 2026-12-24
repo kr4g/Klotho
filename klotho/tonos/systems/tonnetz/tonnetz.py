@@ -281,7 +281,16 @@ class Tonnetz(ToneLattice):
         if isinstance(axis, (tuple, list)) and len(axis) == 2 \
                 and all(isinstance(x, int) for x in axis):
             return tuple(axis)
-        target = Fraction(axis)
+        try:
+            target = Fraction(axis)
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            error = ValueError if isinstance(axis, str) else TypeError
+            raise error(
+                f"{axis!r} is no move or direction of this Tonnetz. The move "
+                f"letters are {', '.join(map(repr, self._TRIAD_FLIPS))} and "
+                f"'S'; a direction is a vector such as (1, 0) or one of the "
+                f"intervals {', '.join(map(str, sorted(self.directions)))}."
+            ) from exc
         for ratio, vector in self.directions.items():
             if target == ratio:
                 return vector

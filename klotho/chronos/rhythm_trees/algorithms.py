@@ -1208,7 +1208,8 @@ def auto_subdiv(subdivs:tuple[int], n:int=1) -> tuple[tuple[int]]:
     Parameters
     ----------
     subdivs : tuple of int
-        The subdivision part (S) of a rhythm tree.
+        The subdivision part (S) of a rhythm tree. A rest counts by its
+        size: beside ``-4`` a neighbour is divided in 4.
     n : int, optional
         The rotation offset used to select the subdivision count for
         each element. Default is 1.
@@ -1234,7 +1235,7 @@ def auto_subdiv(subdivs:tuple[int], n:int=1) -> tuple[tuple[int]]:
         if idx == len(subdivs):
             return ()
         elt = subdivs[idx]
-        next_elt = (elt, (1,) * subdivs[(idx + n) % len(subdivs)])
+        next_elt = (elt, (1,) * abs(subdivs[(idx + n) % len(subdivs)]))
         return (next_elt,) + _recurse(idx + 1)
     return _recurse(0)
 

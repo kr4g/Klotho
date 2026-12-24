@@ -6,7 +6,7 @@ import numbers
 import numpy as np
 from fractions import Fraction
 
-__all__ = ['Unit', '_to_fraction_array']
+__all__ = ['Unit']
 
 
 def _to_fraction_array(value):

@@ -2,7 +2,7 @@
 Regression tests for UC/PT structure and events.
 
 Compares current UC/PT output against baseline captured from remote (origin/main).
-Run capture with: PYTHONPATH=.worktree-remote python scripts/capture_expected_uc_pt.py 2>/dev/null > tests/expected_uc_pt.json
+How to capture it: see the docstring of scripts/capture_expected_uc_pt.py.
 """
 
 import json

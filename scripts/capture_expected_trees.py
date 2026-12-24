@@ -1,10 +1,12 @@
 """
 Capture expected tree structure from REMOTE klotho.
 
-Run from a worktree checked out to origin/main:
-  git worktree add .worktree-remote origin/main
-  cd .worktree-remote
-  PYTHONPATH=. python /path/to/scripts/capture_expected_trees.py > tests/expected_trees.json
+Run from a worktree checked out to origin/main, OUTSIDE this repository (the
+oracle lock refuses one inside it). From the root of this repository:
+  REPO=$PWD
+  git worktree add ../klotho-remote origin/main
+  cd ../klotho-remote
+  KLOTHO_ALLOW_REGEN=1 PYTHONPATH=. python $REPO/scripts/capture_expected_trees.py > $REPO/tests/expected_trees.json
 
 Do NOT run in main workspace - must use remote code only.
 

@@ -1071,15 +1071,36 @@ class ParameterTree(ParameterApiMixin, Tree):
     def __getitem__(self, node):
         return ParameterNode(self, node)
 
-    def _write_node_data(self, node, attrs, replace=False):
-        """On this tree a node's data IS its parameters, so a name that comes
-        in through a node-data door (``add_child``, ``replace_node``,
-        ``set_node_data``) is a field like any other. Unregistered, it stayed
-        out of sight until some other write used the same name.
-        """
-        super()._write_node_data(node, attrs, replace)
+    # On this tree a node's data IS its parameters, so a name that comes in
+    # through a node-data door is a field like any other. Unregistered, it
+    # stayed out of sight until some other write used the same name. A figure
+    # grafted in brings its own registry, and may bring keys that are no
+    # parameters, so the doors do it and not the raw write under them.
+    def _register_node_data(self, names):
         self._param_layer._pfields.update(
-            k for k in attrs if k != 'label' and not is_mfield_storage_key(k))
+            k for k in names if k != 'label' and not is_mfield_storage_key(k))
+
+    def add_child(self, parent, **attr):
+        """Add a child with these fields (see :meth:`Tree.add_child`)."""
+        child = super().add_child(parent, **attr)
+        self._register_node_data(attr)
+        return child
+
+    def insert_child(self, parent, index, **attr):
+        """Insert a child with these fields (see :meth:`Tree.insert_child`)."""
+        child = super().insert_child(parent, index, **attr)
+        self._register_node_data(attr)
+        return child
+
+    def replace_node(self, old_node, **attr):
+        """Replace a node's fields (see :meth:`Tree.replace_node`)."""
+        result = super().replace_node(old_node, **attr)
+        self._register_node_data(attr)
+        return result
+
+    def _apply_layer_node_write(self, node, attrs, replace, op):
+        super()._apply_layer_node_write(node, attrs, replace, op)
+        self._register_node_data(attrs)
 
 
 class ParameterNode:

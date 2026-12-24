@@ -47,13 +47,14 @@ not.
 """
 from dataclasses import dataclass
 from fractions import Fraction
+import math
 import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
-from ..types import Bpm
 from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
+from klotho.chronos.utils.beat import _check_bpm
 
 from enum import Enum
 import pandas as pd
@@ -87,6 +88,20 @@ class ProlatioTypes(Enum):
     RESTYPES    = {'r', 'rest', 'silence'}
     PULSTYPES   = {'p', 'pulse', 'phase'}
     SUBTYPES    = {'s', 'subdivision', 'subdivisions'}
+
+
+def _type_of_tuple(prolatio):
+    """The type of a prolatio written as a tuple.
+
+    A unit rebuilt from its own ``prolationis`` (``modulate_tempo``,
+    ``flatten``, ``ut * k``) arrives here with ``(-1,)`` or ``(1,)``, which
+    are the trees that ``'r'`` and ``'d'`` build, so they carry the same
+    types: one rest, or one note, over the whole measure. A tuple of one
+    float is a tie, not a note, and stays a SUBDIVISION.
+    """
+    if len(prolatio) == 1 and isinstance(prolatio[0], numbers.Integral):
+        return ProlatioTypes.REST if prolatio[0] < 0 else ProlatioTypes.DURATION
+    return ProlatioTypes.SUBDIVISION
 
 
 class TemporalMeta(type):
@@ -182,8 +197,10 @@ class UTNodeHandle:
     Handles are the canonical node-selection currency (handle-first API):
     they pair a node id with the owning unit, so structural and data
     operations can validate ownership. Obtained via ``ut.root``,
-    ``ut.leaves``, or selector subscripting; a handle compares equal only
-    to a handle for the same node of the same owner.
+    ``ut.leaves``, or selector subscripting. Two handles are equal only if
+    they name the same node of the same owner. A handle also equals its own
+    node id, whatever the owner, and hashes like it, so sets and dicts agree
+    with ``==``.
     """
 
     __slots__ = ("_owner", "_node_id")
@@ -196,7 +213,12 @@ class UTNodeHandle:
         return f"{type(self).__name__}(id={self._node_id})"
 
     def __hash__(self) -> int:
-        return hash((id(self._owner), self._node_id))
+        # The id alone: a handle equals its id, and equals must hash alike.
+        # Handles of different units share hashes, then, and a set of the
+        # first notes of thousands of units is slow; and because each of
+        # them equals the same int, do not mix handles of two units with
+        # bare ids in one set or dict.
+        return hash(self._node_id)
 
     def __eq__(self, other):
         if isinstance(other, UTNodeHandle):
@@ -477,7 +499,8 @@ class UTNodeSelector:
         return NotImplemented
 
     def __hash__(self) -> int:
-        return hash((id(self._owner), self._ids))
+        # The ids alone: a selector equals the tuple of its ids.
+        return hash(self._ids)
 
     # --- Raw access ---
     @property
@@ -856,46 +879,13 @@ class Chronon(metaclass=TemporalMeta):
         return self.__str__()
 
 
-def _check_bpm(bpm):
-    """Return *bpm* as a positive, finite real number, or refuse it by name.
-
-    A numeric string is read (``'120'`` -> ``120``): a value typed into a
-    form field arrives as text. A non-positive tempo used to build a unit
-    that ran backwards while its event table looked right (AUD-17), and a
-    value that is no number failed later, inside the timing code, without
-    naming ``bpm`` (TEMPO-6, WARN-7).
-    """
-    value = bpm.magnitude.item() if isinstance(bpm, Bpm) else bpm
-    if isinstance(value, str):
-        try:
-            value = Fraction(value)
-        except (ValueError, ZeroDivisionError):
-            raise ValueError(
-                f"bpm must be a number of beats per minute; got {bpm!r}"
-            ) from None
-        value = value.numerator if value.denominator == 1 else float(value)
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(
-            f"bpm must be a number of beats per minute; got "
-            f"{type(bpm).__name__}: {bpm!r}"
-        )
-    if value == 0:
-        raise ValueError(
-            "bpm cannot be zero -- nothing is inferred from it. "
-            "Omit bpm for the default (60)."
-        )
-    if not 0 < value < float('inf'):
-        raise ValueError(
-            f"bpm must be positive and finite; got {bpm!r}. A negative tempo "
-            f"runs the unit backwards, which is not a passage a player could "
-            f"read."
-        )
-    return value
-
-
-def _check_beat(beat):
-    """Return *beat* as a positive ``Fraction``, or refuse it by name."""
+def _check_beat(beat, omitting="Omit beat for the default "
+                              "(1/tempus-denominator)."):
+    """Return *beat* as a positive ``Fraction``, or refuse it by name.
+    *omitting* is the caller's remedy for zero."""
     try:
+        if isinstance(beat, numbers.Integral) and not isinstance(beat, bool):
+            beat = int(beat)  # np.int64: Fraction would keep it as numerator
         value = None if isinstance(beat, bool) else Fraction(beat)
     except (TypeError, ValueError, ArithmeticError):
         value = None
@@ -907,8 +897,7 @@ def _check_beat(beat):
     if value == 0:
         raise ValueError(
             "beat cannot be zero -- a zero beat has no duration and "
-            "no tempo can be inferred from it. Omit beat for the "
-            "default (1/tempus-denominator)."
+            f"no tempo can be inferred from it. {omitting}"
         )
     if value < 0:
         raise ValueError(
@@ -1312,8 +1301,27 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     
     @property
     def type(self):
-        """The type of the TemporalUnit."""
-        return self._type
+        """The type of the TemporalUnit, as its rhythm stands now.
+
+        One note over the whole measure is a DURATION and one rest a REST;
+        equal beats asked for as ``'p'`` are a PULSE until one of them
+        changes; everything else is a SUBDIVISION.
+        """
+        if self._type is None:
+            return None
+        rt = self._rt
+        leaves = rt.leaf_nodes
+        if len(leaves) == 1:
+            one = rt[leaves[0]]
+            if one['proportion'] < 0:
+                return ProlatioTypes.REST
+            return (ProlatioTypes.SUBDIVISION if one.get('tied')
+                    else ProlatioTypes.DURATION)
+        if self._type is ProlatioTypes.PULSE and all(
+                rt.parent(n) == rt.root and rt[n]['proportion'] == 1
+                for n in leaves):
+            return ProlatioTypes.PULSE
+        return ProlatioTypes.SUBDIVISION
     
     @property
     def start(self) -> float:
@@ -1643,7 +1651,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                         "for a rest. (A nested empty group -- the (1, ()) "
                         "pair inside (1, (1, ())) -- is still accepted.)"
                     )
-                self._type = ProlatioTypes.SUBDIVISION
+                self._type = _type_of_tuple(prolatio)
                 return tree_cls(span = span, meas = tempus, subdivisions = prolatio)
             
             case str():
@@ -1674,12 +1682,18 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                         )
                     
                     case _:
-                        raise ValueError(f'Invalid string: {prolatio}')
+                        raise ValueError(
+                            f"prolatio must be 'd' (one note), 'r' (one "
+                            f"rest), 'p' (one note per pulse) or a tuple of "
+                            f"proportions; got {prolatio!r}. A step pattern "
+                            f"is a tuple too, 1 for a note and -1 for a "
+                            f"rest: (1, -1, -1, 1)."
+                        )
             
             case _:
                 raise ValueError(
-                    f"prolatio must be a tuple of proportions or one of 'd', "
-                    f"'r', 'p' and 's'; got {type(prolatio).__name__}: "
+                    f"prolatio must be a tuple of proportions, or 'd', 'r' "
+                    f"or 'p'; got {type(prolatio).__name__}: "
                     f"{prolatio!r}. Three equal parts are (1, 1, 1), or "
                     f"(1,) * 3; tuple(x) turns a list into one."
                 )
@@ -1799,8 +1813,28 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         exactly 3/10) rather than the exact-but-monstrous binary expansion.
         """
         if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"cannot scale a TemporalUnit by {value!r}: the factor "
+                    f"must be a finite number.")
             return Fraction(value).limit_denominator(10**6)
         return Fraction(value.numerator, value.denominator)
+
+    @staticmethod
+    def _parse_scale_factor(text, operator) -> Fraction:
+        """Read a ``str`` factor of ``*`` or ``/``; both refuse alike."""
+        try:
+            return Fraction(text)
+        except ZeroDivisionError:
+            raise ZeroDivisionError(
+                f"TemporalUnit {operator} {text!r}: {text!r} divides by "
+                f"zero, so it is not a number a unit can be scaled by."
+            ) from None
+        except ValueError:
+            raise TypeError(
+                f"TemporalUnit {operator} {text!r}: a str factor is read as "
+                f"a fraction ('3/2'), and {text!r} does not parse as one."
+            ) from None
 
     def _scaled(self, k: Fraction):
         """Build the unit *k* times as long, by rewriting the tempus.
@@ -1944,9 +1978,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
             so Klotho refuses to guess and names both. For zero only the
             copies reading exists, so the message names ``ut.repeat(0)``
             alone; for a negative integer neither exists, and it names
-            no spelling (AUD-82).
+            no spelling (AUD-82). Also a ``str`` that is not a fraction.
         ValueError
-            If *other* is zero or negative.
+            If *other* is zero, negative or not finite.
+        ZeroDivisionError
+            If *other* is a ``str`` with a zero denominator (``'1/0'``).
 
         Examples
         --------
@@ -1994,18 +2030,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         if isinstance(other, (Meas, Fraction, float)):
             return self._scaled(self._exact_scale_factor(other))
         if isinstance(other, str):
-            # Only the PARSE goes inside the try. Wrapping the _scaled call
-            # swallowed its deliberate zero/negative refusals into
-            # NotImplemented, and Python then reported a string-repetition
-            # error for a factor this method documents as first-class.
-            # `__truediv__` below already has this shape.
-            try:
-                factor = Fraction(other)
-            except ValueError:
-                raise TypeError(
-                    f"TemporalUnit * {other!r}: a str factor is read as a "
-                    f"fraction ('3/2'), and {other!r} does not parse as one."
-                ) from None
+            factor = self._parse_scale_factor(other, '*')
             return self._scaled(factor)
         return NotImplemented
 
@@ -2038,9 +2063,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         Raises
         ------
         ZeroDivisionError
-            If *other* is zero.
+            If *other* is zero, or a ``str`` with a zero denominator.
         ValueError
-            If *other* is negative.
+            If *other* is negative or not finite.
+        TypeError
+            If *other* is a ``str`` that is not a fraction.
         """
         if isinstance(other, numbers.Integral):
             other = Fraction(int(other))
@@ -2050,10 +2077,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                 raise ZeroDivisionError("division by zero")
             return self._scaled(1 / divisor)
         if isinstance(other, str):
-            try:
-                divisor = Fraction(other)
-            except ValueError:
-                return NotImplemented
+            divisor = self._parse_scale_factor(other, '/')
             if divisor == 0:
                 raise ZeroDivisionError("division by zero")
             return self._scaled(1 / divisor)
@@ -2062,7 +2086,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     def __str__(self):
         result = (
             f'Tempus:   {self._rt.meas}' + (f' (x{self._rt.span})' if self._rt.span > 1 else '') + '\n' +
-            f'Prolatio: {self._type.value}\n' +
+            f'Prolatio: {self.type.value}\n' +
             f'Events:   {len(self)}\n' +
             f'Tempo:    {self._beat} = {self._bpm}\n' +
             f'Time:     {seconds_to_hmsms(self.time[0])} - {seconds_to_hmsms(self.time[1])} ({seconds_to_hmsms(self.duration)})\n' +
