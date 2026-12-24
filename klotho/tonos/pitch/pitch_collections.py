@@ -765,14 +765,14 @@ class RelativePitchCollection(PitchCollectionBase):
         else:
             degree = self._degrees[index]
         if self._interval_type_mode == "cents":
-            freq = self._reference_pitch.freq * (2 ** (float(degree) / 1200))
-            partial = 2 ** (float(degree) / 1200)
+            factor = partial = 2 ** (float(degree) / 1200)
         else:
-            freq = self._reference_pitch.freq * float(degree)
-            partial = degree
+            factor, partial = float(degree), degree
         # exact frequency preserved: from_freq would re-derive it from the
         # symbolic name rounded to 4 decimals, discarding the exact value
-        return Pitch._from_exact_freq(freq, partial)
+        reference = self._reference_pitch
+        return Pitch._from_exact_freq(reference.freq * factor, partial,
+                                      exact=reference._exact * factor)
 
     def __len__(self) -> int:
         return len(self._degrees)
@@ -1032,13 +1032,13 @@ class AbsolutePitchCollection(PitchCollectionBase):
             # member one equave up, index -1 the last member one equave
             # down -- the same meaning RelativePitchCollection gives it.
             factor = Fraction(self._equave) ** equave_shift
-            freq = pitch.freq * float(factor)
+            freq, exact = pitch.freq * float(factor), pitch._exact * float(factor)
             if self._reference_pitch is not None:
                 # partial is defined as freq / reference freq (see __init__)
                 partial = pitch.partial * float(factor)
             else:
                 partial = pitch.partial
-            return Pitch._from_exact_freq(freq, partial)
+            return Pitch._from_exact_freq(freq, partial, exact=exact)
         return self._pitches[index]
 
     def _getitem_slice(self, index: slice):
