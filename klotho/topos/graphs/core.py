@@ -454,6 +454,10 @@ class GraphCore:
     def subgraph(self, node, renumber=True):
         """Extract a subgraph starting from a given node.
 
+        The result is a plain :class:`~klotho.topos.graphs.graphs.Graph` when
+        this object is defined by more than its nodes and edges: part of a
+        combination product set is no combination product set.
+
         The result is re-indexed from zero, so ``node`` is generally NOT the
         same id in the subgraph that it was here; read the new root off
         :attr:`root_nodes` rather than assuming it kept its number.
@@ -494,7 +498,9 @@ class GraphCore:
 
         subgraph_rx = self._rx.subgraph(descendants)
 
-        return self._from_graph(subgraph_rx, renumber=renumber)
+        from .graphs import Graph
+        cls = type(self) if isinstance(self, Graph) else Graph
+        return cls._from_graph(subgraph_rx, renumber=renumber)
 
     @property
     def root_nodes(self):
@@ -631,18 +637,44 @@ class GraphCore:
         without it ``copy()`` returns twins that share one dict per node and
         per edge, and an in-place write to either is felt by both.
 
-        This copies only what :class:`GraphCore` itself owns (``_rx``,
-        ``_meta``, ``_structure_version``). A subclass with state of its own
-        must extend this, as :class:`~klotho.topos.graphs.trees.trees.Tree`
-        does.
+        Everything else the instance holds is carried by
+        :meth:`_copy_own_state`.
         """
         new_graph = self.__class__.__new__(self.__class__)
+        memo[id(self)] = new_graph
 
         new_graph._rx = self._copy_rx(self._rx)
         new_graph._meta = copy.deepcopy(self._meta, memo)
         new_graph._structure_version = 0
+        self._copy_own_state(new_graph)
 
         return new_graph
+
+    # Set by __deepcopy__ itself, or valid only for the instance (caches and
+    # an open write batch).
+    _NOT_COPIED = frozenset({
+        '_rx', '_meta', '_structure_version',
+        '_trav_cache', '_trav_cache_version',
+        '_write_batch_depth', '_write_batch_dirty',
+    })
+
+    def _copy_own_state(self, new_graph):
+        """Give the copy whatever a subclass keeps beside the graph.
+
+        A lattice's coordinate maps, a combination set's factors, a field's
+        function. A copy used to arrive without them: it looked alive and
+        failed on the next coordinate or combination read (AUD-64). Node ids
+        survive the copy, so maps keyed by id stay true.
+
+        One level deep, like :meth:`_copy_rx`: containers are new, the values
+        in them are shared. A class that needs more, or less, overrides this
+        (:class:`~klotho.topos.graphs.trees.trees.Tree` does).
+        """
+        for name, value in vars(self).items():
+            if name not in self._NOT_COPIED:
+                if isinstance(value, (dict, list, set)):
+                    value = copy.copy(value)
+                setattr(new_graph, name, value)
 
 
 class GraphNodeView:
