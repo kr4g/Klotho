@@ -35,6 +35,12 @@ from klotho.thetos.composition.compositional import (
     CompositionalUnit,
 )
 from klotho.thetos.composition.events import Event
+from klotho.thetos.composition.mixer import (
+    Parallel,
+    channel_settings,
+    iter_effects,
+    iter_sections,
+)
 from klotho.thetos.instruments.base import Effect
 from klotho.thetos.instruments._shared import (
     canonical_def_name,
@@ -150,12 +156,9 @@ def _normalize_speakers(value, track_name: str, has_array: bool = False):
             f"so there is no lane to route a voice to, and {track_name!r} has "
             f"no array for an empty list to clear. Give it at least one label "
             f"(speakers=[1]), or leave speakers= off entirely -- a track that "
-            f"declares no speakers IS an ordinary stereo track. ('main' is "
-            f"the only track that can be registered twice: on 'main' an "
-            f"empty speakers=[] un-declares an array it already has, and "
-            f"omitting speakers= keeps it. Every other track refuses a "
-            f"second track() call outright, so there is no re-registration "
-            f"to clear anything on.)"
+            f"declares no speakers IS an ordinary stereo track. (On a track "
+            f"that already has an array, speakers=[] un-declares it, and "
+            f"omitting speakers= keeps it.)"
         )
 
     lanes = {}
@@ -525,8 +528,27 @@ class Score:
     # ------------------------------------------------------------------
 
     def track(self, name: str, inserts: Optional[Iterable[Effect]] = None,
-              speakers=None) -> "Score":
-        """Register a named track with optional insert effects.
+              speakers=None, *, gain=None, pan=None, width=None, pan_law=None,
+              mute=None, sends=None, out=None, notes=None) -> "Score":
+        """Declare a track: its effects, level, place and routing.
+
+        Everything is optional and neutral when left out::
+
+            score.track('hall',  inserts=[SynthDefFX('kl_reverb', mix=1)])
+            score.track('lead',  gain=0.7, pan=-0.3, sends={'hall': 0.25})
+            score.track('kick',  out='drums')
+            score.track('drums', inserts=[Parallel([dry, (0.4, crush)])])
+
+        A track others send to is a return; a track others go ``out`` to is
+        a group.  Tracks may name each other before they are declared; names
+        are checked when the score is played.
+
+        **Every number may move.**  Instead of a number give an ``Envelope``
+        or a function of seconds (over the whole score), or lay either over
+        named items with ``over(curve, 'verse', 'chorus')``, or a list of
+        those one after another.  Before its first curve a setting rests at
+        the plain number that starts the list, or else at the value the curve
+        begins with; after a curve it stays where the curve ended.
 
         A track's chain is selected per *event*, not per unit: an event enters
         this chain when its ``group`` mfield equals *name*. Granularity is
@@ -543,12 +565,12 @@ class Score:
         Parameters
         ----------
         name : str
-            Unique track name, matched against the ``group`` mfield of each
+            Track name, matched against the ``group`` mfield of each
             lowered event.  ``"main"`` is implicit and always
             exists; calling ``track("main", inserts=[...])`` sets master
-            inserts.  Every other name may be registered only once.
+            inserts.
 
-            ``"main"`` may be registered again, and a second call
+            A track may be declared again, and a second call
             **merges**: the arguments this call names are set, the ones it
             omits keep what the earlier call declared.  So the ordinary
             notebook shape -- declare the rig in one cell, add a master
@@ -569,9 +591,11 @@ class Score:
         inserts : list of Effect, Effect, or None
             Insert FX instances to place in this track's chain, applied in
             list order (signal flows left to right).  A bare
-            ``Effect`` is accepted as a one-element chain.  ``None`` means
+            ``Effect`` is accepted as a one-element chain.  Anywhere in the
+            list, :class:`~klotho.thetos.composition.mixer.Parallel` runs
+            effects side by side.  ``None`` means
             "not stated": on a first registration the chain is empty, and
-            on a re-registration of ``"main"`` the existing chain is kept.
+            on a re-registration the existing chain is kept.
             One ``Effect`` cannot appear twice in the same chain -- the
             engine addresses an insert node by its uid, so a repeat would
             leave one of the two nodes unreachable.
@@ -599,7 +623,7 @@ class Score:
             the correct semantics for speakers that share no room
             response).  Inserts are checked here, at declaration, before
             any audio exists.  ``None`` means "not stated" here too: a
-            re-registration of ``"main"`` that omits ``speakers=`` keeps
+            re-registration that omits ``speakers=`` keeps
             the array declared earlier, and the inserts it carries over are
             re-checked against that array's width.
 
@@ -645,6 +669,30 @@ class Score:
             still declared, un-declaring main's array hands the headphone
             fold to THAT track's geometry (see the comment at the merge
             site); the fold changes, silently and by design.
+        gain : number or curve, optional
+            Level after the effects.  1 is unchanged, 0.5 is 6 dB softer, 0
+            is silent (sends taken with ``pre`` still sound).
+        pan : number or curve, optional
+            Place from -1 (left) to 1 (right).
+        width : number or curve, optional
+            Stereo width: 1 unchanged, 0 mono, up to 2 wider.
+        pan_law : 'balance' or 'power', optional
+            ``'balance'`` (normal) turns the far side down and never makes
+            anything louder.  ``'power'`` keeps a mono sound equally loud
+            across the field: 0 dB in the middle, +3 dB hard to one side.
+        mute : bool or curve, optional
+            Silences everything that leaves the track, all sends included.
+        sends : dict, optional
+            Track name to level: a copy of this track goes there as well.
+            The copy follows gain and pan; ``pre(level)`` takes it before
+            them.  The dict replaces the previous one; ``{}`` removes all.
+        out : str, optional
+            The track this one goes into instead of ``'main'``.
+        notes : dict, optional
+            Setting of the instruments to a curve, e.g.
+            ``notes={'cutoff': over(Envelope([200, 4000]), 'verse', 'coda')}``.
+            It takes hold of every note of this track that sounds within the
+            stretch, across units, in place of the note's own value.
 
         Returns
         -------
@@ -661,13 +709,17 @@ class Score:
             the array's (including an insert whose width is not recorded
             anywhere -- unknown widths are refused, never guessed).
         """
-        if isinstance(inserts, Effect):
+        if isinstance(inserts, (Effect, Parallel)):
             inserts = [inserts]
         prior = self._tracks.get(name)
-        if name != "main" and prior is not None:
-            raise ValueError(f"Track '{name}' already exists")
+        stated = {k: v for k, v in (
+            ('gain', gain), ('pan', pan), ('width', width),
+            ('pan_law', pan_law), ('mute', mute), ('sends', sends),
+            ('out', out), ('notes', notes)) if v is not None}
+        mixer = {**(prior["mixer"] if prior is not None else {}),
+                 **channel_settings(name, stated)}
 
-        # A second registration of 'main' MERGES rather than replaces the
+        # A second registration MERGES rather than replaces the
         # whole record.  An omitted argument is "not stated", not "cleared":
         # a full replacement made the ordinary incremental shape (declare the
         # rig in one cell, add a master insert in a later one) silently throw
@@ -748,16 +800,19 @@ class Score:
         # half a track registered and its inserts owned by it.  Inserts
         # carried over from a previous call are re-validated too -- a newly
         # declared array changes the width they have to match.
-        checked = []
         seen: dict[str, Effect] = {}
         for ins in incoming:
-            if not isinstance(ins, Effect):
+            if not isinstance(ins, (Effect, Parallel)):
                 raise TypeError(f"Expected SynthDefFX, got {type(ins).__name__}")
+        for ins in iter_effects(incoming):
             owner = self._insert_registry.get(ins.uid)
             if owner is not None and owner != name:
                 raise ValueError(
                     f"Insert '{ins.name}' (uid={ins.uid}) already assigned to "
-                    f"track '{owner}'"
+                    f"track '{owner}'. An effect lives in one place. To share "
+                    f"it, give it a track of its own and send to that: "
+                    f"score.track('shared', inserts=[...]); "
+                    f"score.track({name!r}, sends={{'shared': 0.3}})"
                 )
             if ins.uid in seen:
                 # ``defName`` belongs to SynthDefFX, not to the Effect base
@@ -784,7 +839,19 @@ class Score:
             elif cleared_array:
                 _check_insert_fits_stereo(ins, name)
             seen[ins.uid] = ins
-            checked.append(ins)
+        sections = [p.uid for p in iter_sections(incoming)]
+        if len(set(sections)) != len(sections):
+            raise ValueError(
+                f"the same Parallel(...) appears twice in the chain of track "
+                f"'{name}'; build two")
+        if labels is not None and (sections or any(
+                mixer.get(k) for k in mixer)):
+            raise ValueError(
+                f"track {name!r} declares speakers, and gain, pan, width, "
+                f"mute, sends, out, notes and Parallel work on stereo tracks "
+                f"only so far. Set levels on the notes, or leave speakers= "
+                f"off.")
+        checked = incoming
 
         # Release the uids this track owned and no longer carries, so a
         # dropped insert is placeable again instead of staying owned by a
@@ -792,13 +859,14 @@ class Score:
         for uid, owner in list(self._insert_registry.items()):
             if owner == name and uid not in seen:
                 del self._insert_registry[uid]
-        for ins in checked:
-            self._insert_registry[ins.uid] = name
+        for uid in seen:
+            self._insert_registry[uid] = name
         self._tracks[name] = {
             "inserts": checked,
             "speakers": array,
             "labels": labels,
             "lanes": lanes,
+            "mixer": mixer,
         }
         return self
 

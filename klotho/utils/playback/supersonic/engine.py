@@ -193,6 +193,7 @@ def needed_synthdefs(events, meta=None, control_data=None):
         SynthDef names, without the infrastructure defs every page gets
         (see ``_INFRA_SYNTHDEFS``).
     """
+    from klotho.utils.playback.supersonic.mixer_lowering import needed_defs
     meta = meta or {}
     names = set()
     for ev in events or ():
@@ -202,13 +203,7 @@ def needed_synthdefs(events, meta=None, control_data=None):
             name = ev["defName"]
             if name != "__rest__":
                 names.add(name)
-    for track_inserts in (meta.get("inserts") or {}).values():
-        for ins in track_inserts or ():
-            dn = ins.get("defName") if isinstance(ins, dict) else None
-            if dn:
-                names.add(dn)
-    if (control_data or {}).get("descriptors"):
-        names.add("__klEnvCtrl")
+    names |= needed_defs(meta, control_data)
     names |= needed_spatial_synthdefs(meta)
     return names
 
@@ -310,7 +305,8 @@ class SuperSonicEngine:
         # without scheduler_score.js there is no setupTracks at all -- the
         # declaration would be dropped in silence rather than played.
         self._is_score = bool(self.meta.get("groups") or self.meta.get("inserts")
-                              or self.meta.get("spatial"))
+                              or self.meta.get("spatial")
+                              or self.meta.get("mixer"))
 
     def _needed_synthdefs(self):
         return needed_synthdefs(self.events, self.meta, self.control_data)

@@ -12,7 +12,10 @@
   // 10.18 output's V2 extension can land on a fresh class first; this build
   // must still install over it, so it keys on its own marker and never
   // rides the core's bump.
-  if (globalThis.BrowserScheduler.prototype.__klothoScoreExtV3) return;
+  // V4 (the desk: strips, sends, side inputs, parallel sections, smooth and
+  // long curves): a V3 copy ignores meta.mixer and chokes on a parallel
+  // section, so this build must install over it.
+  if (globalThis.BrowserScheduler.prototype.__klothoScoreExtV4) return;
 
   var FIRST_PRIVATE_BUS = 48; // keep in sync with scheduler_core.js
   var BUS_CHANNELS = 2;
@@ -349,7 +352,8 @@
   };
 
   proto.setupTracks = async function(meta, scoreGroupId) {
-    if (!meta || (!meta.groups && !meta.inserts && !meta.spatial)) {
+    if (!meta || (!meta.groups && !meta.inserts && !meta.spatial
+        && !meta.mixer)) {
       this._trackMap = null;
       return;
     }
@@ -358,6 +362,23 @@
     var trackNames = (meta.groups || []).slice();
     var insertSpecs = meta.inserts || {};
     var trackMap = {};
+    // scsynth runs nodes in tree order and a bus must be written before it is
+    // read in the same block, so the channel groups are created feeders
+    // first. Klotho works the order out (and refuses loops) in Python;
+    // without a desk it is the order of declaring, as ever.
+    var mixer = meta.mixer || null;
+    if (mixer && mixer.order) trackNames = mixer.order.slice();
+    var strips = (mixer && mixer.strips) || {};
+    var sends = (mixer && mixer.sends) || {};
+    var keyTaps = {};    // source channel -> its side-input taps
+    var keyBuses = {};   // listening effect's uid -> bus it hears
+    var self = this;
+    ((mixer && mixer.keys) || []).forEach(function(k) {
+      var bus = self._allocAudioBusN(BUS_CHANNELS);
+      keyBuses[k.fx] = bus;
+      (keyTaps[k.from] = keyTaps[k.from] || []).push({ uid: k.uid, bus: bus,
+        gain: 1, mute: k.mute || 0 });
+    });
 
     // Refusals first: nothing below runs against a payload that cannot work.
     var spatial = this._spatialPlan(meta);
@@ -507,6 +528,13 @@
         var prevBus = track.srcBus;
         for (var fi = 0; fi < specs.length; fi++) {
           var spec = specs[fi];
+          if (spec.parallel) {
+            var sumBus = (fi < specs.length - 1)
+              ? this._allocAudioBusN(chainWidth) : track.fxBus;
+            this._buildParallel(spec, prevBus, sumBus, track, keyBuses);
+            prevBus = sumBus;
+            continue;
+          }
           // Intermediate buses are as wide as the chain. Score.track()
           // already refused any insert that does not read and write exactly
           // this many channels, so the width is wired, not re-checked.
@@ -525,6 +553,9 @@
           var argKeys = Object.keys(fxArgs);
           for (var ai = 0; ai < argKeys.length; ai++) {
             fxArgList.push(argKeys[ai], fxArgs[argKeys[ai]]);
+          }
+          if (keyBuses[fxUid] != null) {
+            fxArgList.push('keyBus', keyBuses[fxUid]);
           }
           sonic.send.apply(sonic, ['/s_new'].concat(fxArgList));
 
@@ -548,6 +579,14 @@
     for (var ri = 0; ri < trackNames.length; ri++) {
       var rName = trackNames[ri];
       var rTrack = trackMap[rName];
+      this._buildTaps(rTrack, rTrack.fxBus, keyTaps[rName]);
+      if (strips[rName]) {
+        this._buildStrip(rTrack, strips[rName], sends[rName], trackMap);
+        if (mainWidth > BUS_CHANNELS && strips[rName].out === 'main') {
+          narrow.push(rName);
+        }
+        continue;
+      }
       var routerId = sonic.nextNodeId();
       sonic.send('/s_new', routerDefName(rTrack.width), routerId, 1,
         rTrack.parentGroup,
@@ -577,6 +616,8 @@
         'bufnum', this._geomPreload.bufnum, 'gain', 1.0);
       trackMap["main"].decoderNode = decId;
       trackMap["main"].routerNode = decId;
+    } else if (strips.main) {
+      this._buildStrip(trackMap["main"], strips.main, null, trackMap);
     } else {
       // No geometry, no fold. The stock STEREO router is still the right
       // output stage even for a wide main: an N-wide router onto hardware
@@ -610,7 +651,100 @@
     // spatial score pays exactly one, on its FIRST play only -- see
     // _preloadSpatialGeometry, where /b_alloc makes it unavoidable.
     this._trackMap = trackMap;
-    this._trackOrder = trackNames.slice();
+    // Stems follow this list. They must add up to what enters main, so a
+    // channel that goes into a group is in the group's stem and has none of
+    // its own. Declared order, not build order, names the files.
+    this._trackOrder = (meta.groups || []).filter(function(n) {
+      return !strips[n] || strips[n].out === 'main';
+    });
+  };
+
+  proto._newDeskNode = function(track, uid, defName, args) {
+    var id = this.sonic.nextNodeId();
+    this.sonic.send.apply(this.sonic,
+      ['/s_new', defName, id, 1, track.parentGroup].concat(args));
+    // Under its uid like an insert, so set events and curves reach it.
+    this.nodeMap.set(uid, id);
+    this._defNames.set(uid, defName);
+    return id;
+  };
+
+  proto._buildTaps = function(track, fromBus, taps) {
+    for (var i = 0; taps && i < taps.length; i++) {
+      this._newDeskNode(track, taps[i].uid, '__klSend',
+        ['inBus', fromBus, 'outBus', taps[i].bus,
+         'gain', taps[i].gain, 'mute', taps[i].mute]);
+    }
+  };
+
+  // One channel's fader stage, at the tail of its group: sends that come
+  // before the fader, the strip, sends that come after it. The strip leaves
+  // the finished channel on postBus and never touches the bus it reads, so
+  // each tap hears exactly the point it is named for.
+  proto._buildStrip = function(track, strip, channelSends, trackMap) {
+    function taps(pre) {
+      return (channelSends || []).filter(function(s) {
+        return !!s.pre === pre;
+      }).map(function(s) {
+        return { uid: s.uid, bus: trackMap[s.to].srcBus, gain: s.gain,
+                 // The strip has muted what a later tap hears already.
+                 mute: pre ? s.mute : 0 };
+      });
+    }
+    track.postBus = this._allocAudioBusN(BUS_CHANNELS);
+    this._buildTaps(track, track.fxBus, taps(true));
+    track.routerNode = this._newDeskNode(track, strip.uid, '__klStrip',
+      ['inBus', track.fxBus,
+       'outBus', strip.out ? trackMap[strip.out].srcBus : 0,
+       'postBus', track.postBus,
+       'gain', strip.gain, 'pan', strip.pan, 'width', strip.width,
+       'law', strip.law, 'mute', strip.mute, 'direct', strip.direct]);
+    this._buildTaps(track, track.postBus, taps(false));
+  };
+
+  // Effects side by side: every branch reads inBus, and their sum lands on
+  // outBus, which nothing else writes. Nodes go to the tail of the chain
+  // group in signal order.
+  proto._buildParallel = function(spec, inBus, outBus, track, keyBuses) {
+    var self = this;
+    var sonic = this.sonic;
+    function add(uid, defName, args) {
+      var id = sonic.nextNodeId();
+      sonic.send.apply(sonic,
+        ['/s_new', defName, id, 1, track.fxGroup].concat(args));
+      self.nodeMap.set(uid, id);
+      self._defNames.set(uid, defName);
+      track.insertNodes[uid] = id;
+    }
+    // Returns the bus the chain's result is on.
+    function chain(specs, bus) {
+      specs.forEach(function(s) {
+        var next = self._allocAudioBusN(BUS_CHANNELS);
+        if (s.parallel) {
+          self._buildParallel(s, bus, next, track, keyBuses);
+        } else {
+          var args = ['inBus', bus, 'outBus', next];
+          Object.keys(s.args || {}).forEach(function(k) {
+            args.push(k, s.args[k]);
+          });
+          if (keyBuses[s.uid] != null) args.push('keyBus', keyBuses[s.uid]);
+          add(s.uid, s.defName, args);
+        }
+        bus = next;
+      });
+      return bus;
+    }
+    if (spec.mix != null) {
+      var dryBus = chain(spec.branches[0].chain || [], inBus);
+      var wetBus = chain(spec.branches[1].chain || [], inBus);
+      add(spec.parallel, '__klMix', ['dryBus', dryBus, 'wetBus', wetBus,
+        'outBus', outBus, 'mix', spec.mix]);
+      return;
+    }
+    spec.branches.forEach(function(b) {
+      add(b.uid, '__klSend', ['inBus', chain(b.chain || [], inBus),
+        'outBus', outBus, 'gain', b.gain, 'mute', 0]);
+    });
   };
 
   // Upload one array's geometry table, once per widget.
@@ -693,7 +827,8 @@
       var outCh = STEM_OUT_BASE + 2 * i;
       var tapId = sonic.nextNodeId();
       sonic.send('/s_new', '__busRouter', tapId, 3, track.routerNode,
-        'inBus', track.fxBus, 'outBus', outCh, 'gain', 1.0);
+        'inBus', track.postBus != null ? track.postBus : track.fxBus,
+        'outBus', outCh, 'gain', 1.0);
       layout.push({ name: names[i], ch: [outCh, outCh + 1] });
     }
     if (folded.length > 0) {
@@ -812,14 +947,19 @@
     for (var di = 0; di < descs.length; di++) {
       var desc = descs[di];
       var ctrlBus = this._allocControlBus();
-      var startFrame = desc.blockIndex * blockSize;
+      // A curve of the desk brings its own table length; an envelope of a
+      // unit fills one block.
+      var own = desc.numFrames != null;
+      var startFrame = own ? desc.startFrame : desc.blockIndex * blockSize;
+      var numFrames = own ? desc.numFrames : blockSize;
       // Preset the (possibly recycled) bus to the envelope's first value
       // so a mapped param can never read a stale level in the gap before
       // its __klEnvCtrl synth starts writing.
       var firstValue = (startFrame < floats.length) ? floats[startFrame] : 0;
       sonic.send('/c_set', ctrlBus, firstValue);
-      var holdValue = _envelopeHoldValue(floats, startFrame, blockSize,
-                                         desc.dur);
+      var holdValue = desc.smooth
+        ? floats[startFrame + numFrames - 1]
+        : _envelopeHoldValue(floats, startFrame, numFrames, desc.dur);
       // AUD-75: the WHOLE pfield list, not just the first one.
       //
       // ``apply_envelope(env, ['amp', 'pan'], node, control=True)`` is a
@@ -841,7 +981,8 @@
         dur: desc.dur,
         bufnum: bufnum,
         startFrame: startFrame,
-        numFrames: blockSize,
+        numFrames: numFrames,
+        defName: desc.smooth ? '__klEnvSmooth' : '__klEnvCtrl',
         firstValue: firstValue,
         holdValue: holdValue,
         controlGroupId: ctrlGid
@@ -901,7 +1042,7 @@
       this._sendScheduled(ntp, preset);
     }
     var ctrlNodeId = this.sonic.nextNodeId();
-    var args = ['__klEnvCtrl', ctrlNodeId, 0, cm.controlGroupId,
+    var args = [cm.defName || '__klEnvCtrl', ctrlNodeId, 0, cm.controlGroupId,
       'bufnum', cm.bufnum, 'bus', bus, 'dur', cm.dur,
       'startFrame', cm.startFrame, 'numFrames', cm.numFrames];
     var bundle = globalThis.SuperSonic.osc.encodeSingleBundle(ntp, '/s_new', args);
@@ -981,4 +1122,5 @@
 
   proto.__klothoScoreExtV2 = true;
   proto.__klothoScoreExtV3 = true;
+  proto.__klothoScoreExtV4 = true;
 })();
