@@ -242,3 +242,74 @@ def test_refusals():
         render(Score())
     with pytest.raises(ValueError, match='needs a Score with tracks'):
         render(uc(), stems=True)
+
+
+@synth
+def test_notes_on_no_track_get_a_stem_of_their_own():
+    for desk in (False, True):
+        s = Score()
+        s.track('a', **({'gain': 0.5} if desk else {}))
+        s.track('main', inserts=[])
+        s.new(0, 1, 'kl_tri', track='a', amp=0.2)
+        s.new(0, 1, 'kl_tri', freq=300, amp=0.3)
+        out = render(s, stems=True, ring_time=0)
+        mix = out.pop('main')
+        assert set(out) == {'a', 'untracked'}
+        assert np.abs(mix - sum(out.values())).max() < 1e-6
+        assert np.array_equal(mix, render(s, ring_time=0))
+
+
+@synth
+def test_recording_and_stored_curves_do_not_overwrite_each_other(tmp_path):
+    s = everything()
+    render(s, tmp_path / 'a.wav', ring_time=0)
+    before = (tmp_path / 'a.wav').read_bytes()
+    with pytest.raises(FileExistsError, match='Choose another name'):
+        s.write(tmp_path / 'a.json')
+    assert (tmp_path / 'a.wav').read_bytes() == before
+    assert not (tmp_path / 'a.json').exists()
+    s.write(tmp_path / 'b.json')
+    s.write(tmp_path / 'b.json')                # its own file it may replace
+    with pytest.raises(FileExistsError, match='holds the curves'):
+        render(s, tmp_path / 'b.wav')
+
+
+@synth
+def test_file_edges(tmp_path, capsys):
+    s = Score()
+    for n in ('Lead', 'lead', 'x' * 300):
+        s.track(n)
+        s.new(0, 0.1, 'kl_tri', track=n)
+    out = render(s, tmp_path / 'p.wav', stems=True, ring_time=0, rate=48000.0)
+    names = [out[n].name.casefold() for n in ('Lead', 'lead', 'x' * 300)]
+    assert len(set(names)) == 3 and all(p.exists() for p in out.values())
+    assert 'did not write' not in capsys.readouterr().out
+    render(s, tmp_path / 'p.wav', stems=True, ring_time=0, solo='Lead')
+    assert 'lead_2.wav' in capsys.readouterr().out
+
+
+@synth
+@pytest.mark.parametrize('kw,says', [
+    (dict(ringtime=20), "did you mean 'ring_time'"),
+    (dict(stem=True), "did you mean 'stems'"),
+    (dict(sol='a'), 'no argument'), (dict(loop=3), 'plays once'),
+])
+def test_arguments_are_not_swallowed(kw, says):
+    with pytest.raises(TypeError, match=says):
+        render(everything(), **kw)
+
+
+@synth
+def test_more_refusals():
+    with pytest.raises(TypeError, match='needs a Score'):
+        render(uc(), solo='a')
+    for rate in (0, 44100.5):
+        with pytest.raises(ValueError, match='whole number'):
+            render(uc(), rate=rate)
+
+
+@synth
+def test_a_plot_renders_what_it_shows():
+    from klotho import plot
+    u = uc()
+    assert np.array_equal(render(plot(u), ring_time=0), render(u, ring_time=0))

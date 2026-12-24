@@ -16,7 +16,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
-import warnings
+from difflib import get_close_matches
 from pathlib import Path
 
 import numpy as np
@@ -450,10 +450,15 @@ def _score_file(messages, seconds):
 
 
 def _run_scsynth(messages, seconds, channels, rate, folder):
+    """Render into *folder*; returns the samples as ``(frames, channels)``,
+    read from disk as they are used."""
     folder = Path(folder)
     (folder / 'score.osc').write_bytes(_score_file(messages, seconds))
+    # Headerless, because a WAV file ends at 4 GB, which forty stems reach in
+    # four and a half minutes.
+    out = folder / 'out.raw'
     run = subprocess.run(
-        [find_scsynth(), '-N', 'score.osc', '_', 'out.wav', str(rate), 'WAV',
+        [find_scsynth(), '-N', 'score.osc', '_', out.name, str(rate), 'RAW',
          'float', '-o', str(channels), '-i', '0', '-a', '4096', '-c', '16384',
          '-z', '128', '-w', '1024', '-b', '4096', '-n', '65536',
          '-d', '4096', '-m', '262144'],
@@ -469,18 +474,37 @@ def _run_scsynth(messages, seconds, channels, rate, folder):
                 "SuperCollider." if 'not installed' in ' '.join(bad) else "")
         raise RuntimeError(f"scsynth could not play everything: "
                            f"{'; '.join(dict.fromkeys(bad[:4]))}.{hint}")
-    if run.returncode or not (folder / 'out.wav').exists():
+    if run.returncode or not out.exists() or not out.stat().st_size:
         raise RuntimeError(f"scsynth stopped with an error:\n{log[-1500:]}")
-    import scipy.io.wavfile as wavfile
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', wavfile.WavFileWarning)
-        _, audio = wavfile.read(folder / 'out.wav')
-    return np.atleast_2d(audio.T)
+    return np.memmap(out, dtype=np.float32, mode='r').reshape(-1, channels)
 
 
 # ---------------------------------------------------------------------------
 # render()
 # ---------------------------------------------------------------------------
+
+def _check_arguments(obj, kwargs):
+    """Refuse what render() would otherwise ignore without a word."""
+    from klotho.thetos.composition.score import Score
+    is_score = isinstance(obj, Score)
+    if kwargs.pop('loop', False):
+        raise TypeError("render() plays once and takes no loop=; repeat the "
+                        "music in the score")
+    if kwargs.pop('record', False):
+        raise TypeError("render() always writes; record= belongs to play()")
+    if 'solo' in kwargs and not is_score:
+        raise TypeError("solo= needs a Score with tracks")
+    own = ('path', 'stems', 'ring_time', 'rate', 'solo', 'start_time')
+    for name in kwargs:
+        # For a chord or a scale any other name is a setting of the
+        # instrument; dur= and inst= are ignored by a Score, as in play().
+        if name in own or (is_score and name in ('dur', 'inst')):
+            continue
+        close = get_close_matches(name, own, 1, 0.75)
+        if close or is_score:
+            raise TypeError(f"render() has no argument {name!r}" + (
+                f"; did you mean {close[0]!r}?" if close else ""))
+
 
 def _payload(obj, kwargs):
     from klotho.chronos.temporal_units.temporal import (
@@ -523,13 +547,14 @@ def render(obj, path=None, *, stems=False, ring_time=5, rate=48000, **kwargs):
     rate : int, default=48000
         Samples per second.
     **kwargs
-        As for ``play``, e.g. ``solo='lead'``, ``dur=2``.
+        As for ``play``, e.g. ``solo='lead'``, ``dur=2``, except ``loop``.
 
     Returns
     -------
     Path, or dict of Path
         What was written.  With ``stems``, a dict from ``'main'`` and the
-        track names to paths.
+        track names to paths.  Notes on no track of their own are in
+        ``'untracked'``.
     numpy.ndarray, or dict of numpy.ndarray
         Without *path*: the samples as ``(channels, frames)``.
 
@@ -553,6 +578,22 @@ def render(obj, path=None, *, stems=False, ring_time=5, rate=48000, **kwargs):
     )
     from klotho.utils.playback.supersonic.samples import sample_bytes_b64
 
+    from klotho.semeios.visualization._dispatch import KlothoPlot
+    if isinstance(obj, KlothoPlot):
+        obj = obj._obj
+    if not float(rate).is_integer() or not 1000 <= rate <= 768000:
+        raise ValueError(f"rate is a whole number of samples per second, such "
+                         f"as 44100 or 48000; got {rate!r}")
+    rate = int(rate)
+    _check_arguments(obj, kwargs)
+    if path is not None:
+        path = Path(path).expanduser()
+        if path.suffix.lower() != '.wav':
+            path = path.with_name(path.name + '.wav')
+        if is_curve_table(path):
+            raise FileExistsError(
+                f"{path} holds the curves that Score.write stored beside "
+                f"{path.with_suffix('.json').name}; choose another name")
     find_scsynth()
     events, meta, control = _payload(obj, kwargs)
     events, meta = convert_numpy_types(events), convert_numpy_types(meta or {})
@@ -564,6 +605,9 @@ def render(obj, path=None, *, stems=False, ring_time=5, rate=48000, **kwargs):
         warn_unknown_event_groups(events, meta)
     if stems and not meta.get('groups'):
         raise ValueError("stems=True needs a Score with tracks")
+
+    if stems:
+        _own_track_for_loose_notes(events, meta)
 
     used = {v for e in events for k, v in (e.get('pfields') or {}).items()
             if isinstance(v, str) and k.startswith('buf')}
@@ -588,32 +632,88 @@ def render(obj, path=None, *, stems=False, ring_time=5, rate=48000, **kwargs):
             head.append((_SETUP, '/b_allocRead', number, file))
         audio = _run_scsynth(head + messages, end + ring_time, channels, rate,
                              folder)
-
-    parts = {'main': audio[:2]}
-    for name, first, width in layout:
-        parts[name] = audio[first:first + width]
-    if path is None:
-        return parts if stems else parts['main']
-
-    import scipy.io.wavfile as wavfile
-    path = Path(path).expanduser()
-    if path.suffix.lower() != '.wav':
-        path = path.with_name(path.name + '.wav')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    written = {}
-    for name, x in parts.items():
-        if name == 'main':
-            to = path
-        else:
-            folder = path.with_name(path.stem + '_stems')
-            to, n = folder / f'{_file_name(name)}.wav', 2
-            while to in written.values():
-                to, n = folder / f'{_file_name(name)}_{n}.wav', n + 1
-            to.parent.mkdir(exist_ok=True)
-        wavfile.write(to, rate, x.T.astype(np.float32))
-        written[name] = to
+        parts = {'main': slice(0, 2)}
+        for name, first, width in layout:
+            parts[name] = slice(first, first + width)
+        if path is None:
+            got = {name: np.array(audio[:, s].T) for name, s in parts.items()}
+            del audio               # Windows cannot delete a mapped file
+            return got if stems else got['main']
+        written = _write(path, parts, audio, rate)
+        del audio
     return written if stems else path
 
 
+def _write(path, parts, audio, rate):
+    import scipy.io.wavfile as wavfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    folder = path.with_name(path.stem + '_stems')
+    written, taken = {}, set()
+    for name, channels in parts.items():
+        to = path
+        if name != 'main':
+            folder.mkdir(exist_ok=True)
+            base = n = _file_name(name)
+            k = 2
+            while n.casefold() in taken:    # Lead and lead are one file on a Mac
+                n, k = f'{base}_{k}', k + 1
+            taken.add(n.casefold())
+            to = folder / f'{n}.wav'
+        wavfile.write(to, rate, np.array(audio[:, channels]))
+        written[name] = to
+    if len(parts) > 1:
+        old = sorted(f.name for f in folder.glob('*.wav')
+                     if f.stem.casefold() not in taken)
+        if old:
+            print(f"Klotho FYI: {folder} also holds files this render did not "
+                  f"write: {', '.join(old)}")
+    return written
+
+
 def _file_name(track):
-    return ''.join(ch if ch.isalnum() or ch in ' -_.' else '_' for ch in track)
+    name = ''.join(ch if ch.isalnum() or ch in ' -_.' else '_' for ch in track)
+    return name[:60] or '_'
+
+
+def _own_track_for_loose_notes(events, meta):
+    """Give notes that play straight on main a track, so they get a stem.
+
+    The way through an empty track changes nothing about their sound.
+    """
+    tracks = meta['groups']
+    if 'main' in ((meta.get('spatial') or {}).get('tracks') or {}):
+        return                      # they are placed on main's own speakers
+    loose = [e for e in events if e['type'] == 'new'
+             and e.get('defName') != '__rest__'
+             and e.get('group') not in tracks]
+    if not loose:
+        return
+    name = 'untracked'
+    while name in tracks:
+        name += '_'
+    for e in events:
+        if e.get('group') not in tracks:
+            e['group'] = name
+    tracks.append(name)
+    if (meta.get('mixer') or {}).get('order') is not None:
+        meta['mixer']['order'].append(name)
+
+
+def is_curve_table(path):
+    """True for the ``.wav`` ``Score.write`` keeps its curves in, which is
+    one channel at 44.1 kHz beside a ``.json`` of the same name."""
+    path = Path(path)
+    if not path.with_suffix('.json').exists():
+        return False
+    return _wav_shape(path) == (1, 44100)
+
+
+def _wav_shape(path):
+    """``(channels, rate)`` of a WAV file, or ``None``."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(64)
+        at = head.index(b'fmt ')
+        return struct.unpack('<HI', head[at + 10:at + 16])
+    except (OSError, ValueError, struct.error):
+        return None

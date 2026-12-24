@@ -1264,6 +1264,7 @@ class Score:
         import os
         from pathlib import Path
 
+        from klotho.utils.playback.supersonic.offline import _wav_shape
         from klotho.utils.playback.supersonic.converters import (
             convert_score_to_sc_events,
             scale_payload_times,
@@ -1283,6 +1284,14 @@ class Score:
         output: dict = {"meta": dict(meta), "events": shifted_events}
         if shifted_descriptors:
             output["meta"]["controlEnvelopes"] = shifted_descriptors
+
+        beside = Path(filepath).with_suffix('.wav')
+        if ctrl.get("buffer") is not None and _wav_shape(beside) not in (
+                None, (1, 44100)):
+            raise FileExistsError(
+                f"this score has curves, which are stored in {beside}, and "
+                f"there is a recording of that name. Choose another name for "
+                f"the JSON file.")
 
         with open(filepath, 'w') as f:
             json.dump(output, f, indent=2)
