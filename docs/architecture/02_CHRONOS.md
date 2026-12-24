@@ -205,10 +205,10 @@ The *timed* surfaces on `TemporalUnit` count groups — see §4.1.
 
 | Function | Description |
 |---|---|
-| `measure_ratios(subdivs)` | Metric ratios from a nested subdivision tuple |
+| `measure_ratios(subdivs)` | One signed `Fraction` per leaf of a nested subdivision tuple; every leaf of a resting group is negative |
 | `reduced_decomposition(lst, meas)` | Reduce ratios relative to a measure |
 | `strict_decomposition(lst, meas)` | Decompose preserving proportional structure |
-| `ratios_to_subdivs(ratios)` | Convert flat ratios to a subdivision tuple |
+| `ratios_to_subdivs(ratios)` | Convert flat exact ratios to a subdivision tuple.  Negative ratios stay rests; an empty list and a zero are refused |
 | `auto_subdiv(subdivs, n=1)` | Automatic rotation-based re-subdivision |
 | `auto_subdiv_matrix(matrix, rotation_offset=1)` | `auto_subdiv` across a matrix of rows |
 | `clean_subdivs(subdivs)` | Normalize/clean a subdivision tuple |
@@ -225,7 +225,7 @@ the timed layer:
 |---|---|
 | `decompose(rt)` | One fundamental tree per *sounding event* — sign-carrying (rests stay rests) and tie-aware (a tie group decomposes to one event) |
 | `fuse(rts)` | Haddad's ‖ ("concatenation"): several trees into ONE |
-| `flatten(rt)` | The canonical one-level spelling.  The denominator is the lcm of the durations, the choice that makes `flatten` idempotent on an already-canonical tree |
+| `flatten(rt)` | The canonical one-level spelling.  The denominator is the lcm of the durations in lowest terms, so trees with equal events and durations flatten alike, and `flatten` is idempotent.  A one-level tree on a finer grid is re-spelled: `4/4 (2 2)` becomes `2/2 (1 1)` |
 | `segment(rt, factor, tie=False)` | Segmentation ⊥ — divide a tree in two: `T ⊥ f => [T·f | T·(1−f)]`.  `factor` is either a rational strictly between 0 and 1, or a `Meas` read as a Tempus relative to the source's.  Returns exactly two trees.  `tie=True` (Haddad's variant (c)) raises `NotImplementedError` |
 
 **Transformations:**
@@ -272,6 +272,11 @@ Every operator in both families is *decompose → operate → concatenate*
 level by construction and nesting is not preserved.  Ties do not survive
 the round trip either — a tie group decomposes to one event, exactly as
 in `flatten`.
+
+Naming one event twice is refused by the two scale verbs, where two ratios
+on one event have no one answer.  It is harmless to the remove verbs (the
+event is removed once), and two additions at one position go in the order
+given.
 
 **The argument order reverses Haddad's.**  He prints
 `⊕((durations), (positions))` — values first, positions second.  Klotho
@@ -325,6 +330,11 @@ use `is_equivalent`, not `Fraction(...)`.**
 Generates rhythmic patterns from pulse-grid combinatorics.  Given a
 set of periods `(n1, n2, …)`, computes the inter-onset intervals of
 the union of evenly spaced pulse streams.
+
+Two numbers must be coprime: `(21, 7)` is not a rhythm pair and raises,
+naming `(3, 1)`, the rhythm it repeats seven times.  Three or more numbers
+may share factors; their cycle is still the product, so `beats` then
+repeats within it.
 
 | Property/Method | Description |
 |---|---|

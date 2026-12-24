@@ -8,7 +8,7 @@ of the input tuple.
 '''
 from typing import Tuple
 from math import prod
-from ..rhythm_trees.algorithms import rhythm_pair
+from ..rhythm_trees.algorithms import _check_periods, rhythm_pair
 
 class RhythmPair:
     """
@@ -22,10 +22,20 @@ class RhythmPair:
     Parameters
     ----------
     lst : tuple of int
-        The tuple of integers from which to derive the rhythm pair.
+        The positive integers from which to derive the rhythm pair. Two
+        integers must be coprime: ``(21, 7)`` is refused, because it is the
+        rhythm of ``(3, 1)`` seven times over.
     subdivs : bool, optional
         If True, partition and measure accessors return full ``(label, parts)``
         tuples; if False, only the labels are returned. Default is False.
+
+    Raises
+    ------
+    TypeError
+        If an element is not a whole number.
+    ValueError
+        If the tuple is empty, holds a number below 1, or holds two integers
+        with a common factor.
 
     Examples
     --------
@@ -36,10 +46,10 @@ class RhythmPair:
     (3, 1, 2, 2, 1, 3)
     """
     def __init__(self, lst: Tuple[int, ...], subdivs: bool = False):
-        self.lst = lst
+        self._mm_sequence = rhythm_pair(lst, MM=True)
+        self.lst = _check_periods(lst)
         self._subdivs = subdivs
-        self._total_product = prod(lst)
-        self._mm_sequence = rhythm_pair(self.lst, MM=True)
+        self._total_product = prod(self.lst)
         self._non_mm_sequence = rhythm_pair(self.lst, MM=False)
         self._partitions = self._calculate_partitions()
         self._measures = self._calculate_measures()

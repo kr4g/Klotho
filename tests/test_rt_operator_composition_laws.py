@@ -48,7 +48,7 @@ itself, and ``test_af35_guard_sweep.py`` now checks these citations resolve.
 
 * ``test_box_verbs_factor_through_flatten``
       klotho/chronos/rhythm_trees/algorithms.py :: ``flatten()`` — change
-      `return fuse(decompose(rt))` to `return fuse(decompose(rt)[::-1])`
+      `for part in decompose(rt)` to `for part in decompose(rt)[::-1]`
 
 * ``test_box_verbs_edit_the_decomposed_sequence``
       klotho/chronos/rhythm_trees/algorithms.py :: ``diminish()`` — change

@@ -1981,7 +1981,9 @@ class RhythmTree(Tree):
             Which event(s) to scale, 0-based into the DECOMPOSED sequence
             (p. 127: the position or positions, where 0 is the first
             prolatio). Negative indices count from the end; out of range
-            raises ``IndexError``.
+            raises ``IndexError``. Naming one event twice raises
+            ``ValueError``, as in ``scale_tempus``: two ratios on one event
+            have no one answer.
         ratio : Fraction, int, str, float, or sequence
             The multiplier(s). Must be positive: a sign flip is
             :meth:`make_rest`'s job, not an expansion's, and zero would
@@ -2044,6 +2046,7 @@ class RhythmTree(Tree):
         """
         out = self._decomposed_durations()
         n = len(out)
+        named = set()
         for raw_index, raw_ratio in self._pair_up(index, ratio, 'ratio'):
             raw_index = self._as_index(raw_index, 'scale')
             k = raw_index + n if raw_index < 0 else raw_index
@@ -2052,6 +2055,13 @@ class RhythmTree(Tree):
                     f"scale index {raw_index} out of range for a decomposed "
                     f"sequence of {n} events"
                 )
+            if k in named:
+                raise ValueError(
+                    f"scale was given event {k} twice, and two ratios on "
+                    f"one event have no one answer. Multiply them into a "
+                    f"single ratio, or call scale twice."
+                )
+            named.add(k)
             value = self._as_fraction(raw_ratio, 'ratio')
             if value <= 0:
                 raise ValueError(
