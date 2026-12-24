@@ -2495,17 +2495,22 @@ class CompositionalUnit(TemporalUnit):
             return
         pfield_keys = [k for k in self._rt.pfields if k in bind_keys]
         mfield_keys = [k for k in self._rt.mfields if k in bind_keys]
+        # Written straight into the payload. ``set_pfields`` cascades: resolving
+        # the rule at the root erased what a note below had of its own, and a
+        # note marked 0.9 under a random rule sounded the rule (CAND-164).
         for node in self._rt.nodes:
+            payload = pt_snapshot._rx[node]
             for key in pfield_keys:
                 value = self._rt.get_pfield(node, key)
                 if isinstance(value, Bind):
-                    resolved = self._resolve_bound_value(node, key, value)
-                    pt_snapshot.set_pfields(node, **{key: resolved})
+                    payload[key] = self._resolve_bound_value(node, key, value)
             for key in mfield_keys:
                 value = self._rt.get_mfield(node, key)
                 if isinstance(value, Bind):
-                    resolved = self._resolve_bound_value(node, key, value)
-                    pt_snapshot.set_mfields(node, **{key: resolved})
+                    payload[mfield_storage_key(key)] = self._resolve_bound_value(
+                        node, key, value)
+        pt_snapshot._param_layer._effective_cache = None
+        pt_snapshot._invalidate_caches()
 
     def _slur_state_key(self):
         """A digest of slur MEMBERSHIP, shared by the two snapshot memos.
@@ -5526,10 +5531,9 @@ class CompositionalUnit(TemporalUnit):
         Fraction(1, 1)``. If you want a scaled unit that re-rolls, scale
         then copy.
 
-        One wrinkle in both directions: only draws that have actually BEEN
-        made are preserved, because the memo fills lazily on read. Scaling a
-        unit whose Binds have never been resolved leaves both units free to
-        draw independently -- there is no draw yet to keep.
+        Draws are normally made on the first read. Scaling makes any that are
+        still to come, so a unit and its scaled version agree whether or not
+        anybody had listened first.
 
         Returns
         -------
@@ -5656,6 +5660,10 @@ class CompositionalUnit(TemporalUnit):
         its drawn value is shared between a unit and its copies everywhere
         else too.
         """
+        # Draws are made when first read. Scaled before anyone had listened,
+        # the unit and its copy each drew their own (RETRO-17): make them now.
+        if self._bind_field_keys():
+            self._build_effective_parameter_tree()
         if not self._bind_memo:
             return {}
         targets = self._mirror_bind_targets

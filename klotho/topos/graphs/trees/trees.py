@@ -124,7 +124,8 @@ class Tree(GraphCore):
         for idx in inst._rx.node_indices():
             inst._rx[idx] = {}
         inst._root = source_tree._root
-        inst._list = copy.deepcopy(source_tree._list)
+        # ``group``, which rebuilds after an edit, not the list as last built.
+        inst._list = copy.deepcopy(source_tree.group)
         inst._meta = {}
         inst._structure_version = 0
         inst._layers = []
