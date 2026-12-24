@@ -47,7 +47,7 @@ from klotho.thetos.parameters.parameter_tree import (
 from klotho.thetos.parameters.bind import Bind
 from klotho.thetos.instruments import Instrument
 from klotho.thetos.instruments.base import Effect
-from klotho.thetos.instruments.base import Kit
+from klotho.thetos.instruments.base import Kit, _FamilyAccessor
 from klotho.dynatos.envelopes import Envelope
 from klotho.topos.collections.sequences import Pattern
 
@@ -1267,11 +1267,11 @@ def _instrument_shape_error(instrument):
     return (
         f"set_instrument got {type(instrument).__name__!r}, which is not a "
         f"usable instrument: {instrument!r}. Accepted: an Instrument or "
-        f"Effect instance, a SynthDef name (str), a synth id (int), a "
+        f"Effect instance, a SynthDef name (str), a "
         f"Pattern, or a callable returning one of those (called once per "
         f"node, with the node's DistributionContext or with no arguments). "
-        f"(An Ensemble family view is not itself an instrument -- call it, "
-        f"e.g. ens.drums.pick, or index a member.)"
+        f"(An Ensemble or its family list is not itself an instrument: write "
+        f"ens.drums.pick, or index a member.)"
     )
 
 
@@ -2619,7 +2619,7 @@ class CompositionalUnit(TemporalUnit):
     def _instrument_display(inst):
         if inst is None:
             return None
-        if isinstance(inst, (str, int)):
+        if isinstance(inst, str):
             return inst
         if hasattr(inst, 'name') and inst.name not in (None, 'default'):
             return inst.name
@@ -5076,7 +5076,7 @@ class CompositionalUnit(TemporalUnit):
         node : int or list/tuple of int
             Target node(s). Single node: instrument set on that node, inherits
             to descendants. List of nodes: instrument evaluated once per node.
-        instrument : Instrument, str, int, Pattern, or callable
+        instrument : Instrument, str, Pattern, or callable
             - Instrument: set directly on node, and its control names are
               registered onto the node -- afterwards the node's ``pfields``
               holds a key for every control of the SynthDef, so each one
@@ -5112,7 +5112,7 @@ class CompositionalUnit(TemporalUnit):
             When True, rest nodes are included during callable/Pattern
             distribution. By default rests are skipped, so a Pattern unrolls
             across sounding nodes only (matching ``set_pfields``). Static
-            instruments (str, int, Instrument) always apply to every target
+            instruments (str, Instrument) always apply to every target
             regardless of this flag.
 
         Raises
@@ -5136,7 +5136,7 @@ class CompositionalUnit(TemporalUnit):
         # Held across the whole write: the tree door announces per node, and
         # this door resplits ONCE at the end, against the finished selection.
         with self._rt._instrument_announcements_held():
-            if isinstance(instrument, (str, int)):
+            if isinstance(instrument, str):
                 _reject_fx_as_instrument(instrument)
                 for n in targets:
                     self._rt.set_instrument(n, instrument)
@@ -5149,7 +5149,8 @@ class CompositionalUnit(TemporalUnit):
                         self._rt.set_instrument(n, instrument)
                         if family is not None:
                             self._rt.set_mfields(n, group=family)
-            elif callable(instrument) or isinstance(instrument, Pattern):
+            elif ((callable(instrument) and not isinstance(instrument, _FamilyAccessor))
+                    or isinstance(instrument, Pattern)):
                 if not include_rests:
                     targets = [n for n in targets
                                if self._rt[n].get('proportion', 1) >= 0]

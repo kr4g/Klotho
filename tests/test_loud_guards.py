@@ -131,7 +131,7 @@ class TestSetInstrumentLoudness:
         with pytest.raises(TypeError) as exc:
             uc.set_instrument(uc.root, object())
         msg = str(exc.value)
-        for shape in ('Instrument', 'Effect', 'str', 'int', 'Pattern', 'callable'):
+        for shape in ('Instrument', 'Effect', 'str', 'Pattern', 'callable'):
             assert shape in msg, f"accept-list omits {shape!r}: {msg}"
 
     def test_string_instrument_still_accepted(self):
