@@ -1885,7 +1885,7 @@ class CompositionalUnit(TemporalUnit):
         self._next_envelope_split_group = 0
         self._mirror_id_map = None
         self._mirror_bind_targets = None
-        self._rt.set_id_state_observer(self._relocate_id_keyed_state)
+        self._watch_tree()
 
         if plain['inst'] is not None:
             self.set_instrument(self._rt.root, plain['inst'])
@@ -1918,6 +1918,13 @@ class CompositionalUnit(TemporalUnit):
             self.set_mfields(leaves, **recipes['mfields'])
         if recipes['pfields']:
             self.set_pfields(leaves, **recipes['pfields'])
+
+    def _watch_tree(self):
+        """Hear what happens on the tree, whichever door it came through."""
+        self._rt.set_id_state_observer(self._relocate_id_keyed_state)
+        # What the surface was before the edit now being healed: only against
+        # it can a note that grew be told from one that was left out.
+        self._surface_before = self._read_surface()
 
     @classmethod
     def from_rt(cls, rt: RhythmTree, beat: Union[None, Fraction, int, float, str] = None, bpm: Union[None, int, float] = None, pfields: Union[dict, list, None] = None, mfields: Union[dict, list, None] = None, inst: Union[Instrument, None] = None):
@@ -3031,14 +3038,16 @@ class CompositionalUnit(TemporalUnit):
         if not sounding:
             warnings.warn(
                 "apply_envelope: selection resolves to no sounding leaves; envelope not applied",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
             return
         if len(sounding) == 1 and not endpoint:
             warnings.warn(
                 "apply_envelope: endpoint=False with a single sounding leaf "
                 "collapses envelope duration to 0; falling back to endpoint=True",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
             endpoint = True
         start_time = min(times[n]['real_onset'] + offset for n in sounding)
@@ -3449,7 +3458,8 @@ class CompositionalUnit(TemporalUnit):
         if not sounding:
             warnings.warn(
                 "apply_envelope: selection resolves to no sounding leaves; envelope not applied",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
             return
 
@@ -4121,7 +4131,8 @@ class CompositionalUnit(TemporalUnit):
         if not segments:
             warnings.warn(
                 "Slur removed: fewer than two adjacent sounding leaves remain",
-                RuntimeWarning, stacklevel=4
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
 
     def _resplit_overlays_at_instrument_changes(self):
@@ -4269,7 +4280,8 @@ class CompositionalUnit(TemporalUnit):
             if not self._resolve_control_envelope_leaves(desc):
                 warnings.warn(
                     "Control envelope removed: all target leaves are now rests",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 del self._control_envelopes[env_id]
             else:
@@ -4280,7 +4292,8 @@ class CompositionalUnit(TemporalUnit):
             if desc["anchor_node"] in removed_set:
                 warnings.warn(
                     "Control envelope removed: anchor node was destroyed",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 del self._control_envelopes[env_id]
                 continue
@@ -4292,7 +4305,8 @@ class CompositionalUnit(TemporalUnit):
                 if not self._resolve_control_envelope_leaves(desc):
                     warnings.warn(
                         "Control envelope removed: all target leaves were destroyed",
-                        RuntimeWarning, stacklevel=3
+                        RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                     )
                     del self._control_envelopes[env_id]
                 else:
@@ -4330,6 +4344,11 @@ class CompositionalUnit(TemporalUnit):
         rebake dies inside ``_compute_timing_cache``. That is what the
         announcement gate is for.)
         """
+        leaves, heads = self._surface_before
+        self._surface_before = (
+            {mapping[n] for n in leaves if n in mapping},
+            {mapping[n]: mapping[h] for n, h in heads.items()
+             if n in mapping and h in mapping})
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
         self._remap_control_envelopes(mapping)
@@ -4354,10 +4373,20 @@ class CompositionalUnit(TemporalUnit):
         if getattr(self._rt, '_announcing_leaf_surface', False):
             for env_id, desc in list(self._control_envelopes.items()):
                 self._split_envelope_at_instrument_changes(env_id, desc)
+            self._surface_before = self._read_surface()
         # a correspondence published to a mirror target is keyed by the ids
         # that just moved, so it no longer describes this unit
         self._mirror_id_map = None
         self._mirror_bind_targets = None
+
+    #: For a unit saved before this was kept: every note counts as new.
+    _surface_before = (frozenset(), {})
+
+    def _read_surface(self):
+        """The leaves, and the head of every tie continuation among them."""
+        return (set(self._rt.leaf_nodes),
+                {tail: group[0] for group in self._rt.tie_groups
+                 for tail in group[1:]})
 
     def _remap_bind_memo(self, mapping):
         if not self._bind_memo:
@@ -4530,16 +4559,15 @@ class CompositionalUnit(TemporalUnit):
             warnings.warn(
                 f"Slur removed: fewer than two adjacent sounding leaves "
                 f"remain ({dissolved} slur{'s' if dissolved > 1 else ''})",
-                RuntimeWarning, stacklevel=3
+                RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
             )
 
     def _growth_eligible(self, authored):
-        """The notes an edit may hand an overlay as growth, or ``None``.
+        """The notes an edit may hand an overlay as growth.
 
-        ``None`` unless the edit said what it placed -- today only
-        ``move_subtree`` does (see
-        ``CompositionalTree._announce_leaf_surface_change``). Otherwise the
-        notes it placed, the notes the overlay held before it (``authored``,
+        The notes it placed: those ``move_subtree`` says it carried, or, for
+        every other edit, the ones that were not on the surface before it; the notes the overlay held before it (``authored``,
         its pre-edit members), and the tie tails of those as the surface
         stood before the edit: "already under this overlay" is the half a
         set of placed leaves cannot say.
@@ -4555,10 +4583,11 @@ class CompositionalUnit(TemporalUnit):
         (F32).
         """
         placed = getattr(self._rt, '_leaf_surface_placed', None)
-        if placed is None:
-            return None
         heads_before = getattr(self._rt, '_leaf_surface_heads_before',
                                None) or {}
+        if placed is None:
+            leaves_before, heads_before = self._surface_before
+            placed = set(self._rt.leaf_nodes) - leaves_before
         authored = tuple(authored or ())
         eligible = set(placed).union(authored)
         authored_set = set(authored)
@@ -4728,9 +4757,8 @@ class CompositionalUnit(TemporalUnit):
         # already existed and is therefore the verb that can leave a note
         # the composer did not select BETWEEN members (SLUR-A2). Both halves
         # pass it, through ``_growth_eligible`` (the envelope half since F32).
-        # The growth verbs still pass nothing, so closing ABSORB-1 still
-        # means giving the seam the pre-edit leaf surface for them, which is
-        # its own chunk.
+        # Every other edit is compared with the surface before it. ABSORB-1
+        # is still open: that surface is what closing it needs.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -4823,7 +4851,8 @@ class CompositionalUnit(TemporalUnit):
             if anchor is None:
                 warnings.warn(
                     "Control envelope removed: anchor node was destroyed",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 del self._control_envelopes[env_id]
                 continue
@@ -4891,7 +4920,8 @@ class CompositionalUnit(TemporalUnit):
             if not moved:
                 warnings.warn(
                     "Control envelope removed: all target leaves were destroyed",
-                    RuntimeWarning, stacklevel=3
+                    RuntimeWarning,
+                    stacklevel=_klotho_caller_stacklevel()
                 )
                 del self._control_envelopes[env_id]
                 continue
@@ -5643,7 +5673,7 @@ class CompositionalUnit(TemporalUnit):
         memo[id(self)] = clone
         for key, value in self.__dict__.items():
             clone.__dict__[key] = copy.deepcopy(value, memo)
-        clone._rt.set_id_state_observer(clone._relocate_id_keyed_state)
+        clone._watch_tree()
         return clone
 
     def copy(self):
@@ -5716,7 +5746,7 @@ class CompositionalUnit(TemporalUnit):
         c._next_envelope_split_group = self._next_envelope_split_group
         c._mirror_id_map = None
         c._mirror_bind_targets = None
-        c._rt.set_id_state_observer(c._relocate_id_keyed_state)
+        c._watch_tree()
         return c
 
     def _mirror_target_map(self, follow_mirror: bool):
