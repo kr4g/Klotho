@@ -214,6 +214,10 @@ class UTNodeHandle:
 
     def __hash__(self) -> int:
         # The id alone: a handle equals its id, and equals must hash alike.
+        # Handles of different units share hashes, then, and a set of the
+        # first notes of thousands of units is slow; and because each of
+        # them equals the same int, do not mix handles of two units with
+        # bare ids in one set or dict.
         return hash(self._node_id)
 
     def __eq__(self, other):
@@ -875,8 +879,10 @@ class Chronon(metaclass=TemporalMeta):
         return self.__str__()
 
 
-def _check_beat(beat):
-    """Return *beat* as a positive ``Fraction``, or refuse it by name."""
+def _check_beat(beat, omitting="Omit beat for the default "
+                              "(1/tempus-denominator)."):
+    """Return *beat* as a positive ``Fraction``, or refuse it by name.
+    *omitting* is the caller's remedy for zero."""
     try:
         if isinstance(beat, numbers.Integral) and not isinstance(beat, bool):
             beat = int(beat)  # np.int64: Fraction would keep it as numerator
@@ -891,8 +897,7 @@ def _check_beat(beat):
     if value == 0:
         raise ValueError(
             "beat cannot be zero -- a zero beat has no duration and "
-            "no tempo can be inferred from it. Omit beat for the "
-            "default (1/tempus-denominator)."
+            f"no tempo can be inferred from it. {omitting}"
         )
     if value < 0:
         raise ValueError(
@@ -1296,8 +1301,27 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     
     @property
     def type(self):
-        """The type of the TemporalUnit."""
-        return self._type
+        """The type of the TemporalUnit, as its rhythm stands now.
+
+        One note over the whole measure is a DURATION and one rest a REST;
+        equal beats asked for as ``'p'`` are a PULSE until one of them
+        changes; everything else is a SUBDIVISION.
+        """
+        if self._type is None:
+            return None
+        rt = self._rt
+        leaves = rt.leaf_nodes
+        if len(leaves) == 1:
+            one = rt[leaves[0]]
+            if one['proportion'] < 0:
+                return ProlatioTypes.REST
+            return (ProlatioTypes.SUBDIVISION if one.get('tied')
+                    else ProlatioTypes.DURATION)
+        if self._type is ProlatioTypes.PULSE and all(
+                rt.parent(n) == rt.root and rt[n]['proportion'] == 1
+                for n in leaves):
+            return ProlatioTypes.PULSE
+        return ProlatioTypes.SUBDIVISION
     
     @property
     def start(self) -> float:
@@ -2069,7 +2093,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
     def __str__(self):
         result = (
             f'Tempus:   {self._rt.meas}' + (f' (x{self._rt.span})' if self._rt.span > 1 else '') + '\n' +
-            f'Prolatio: {self._type.value}\n' +
+            f'Prolatio: {self.type.value}\n' +
             f'Events:   {len(self)}\n' +
             f'Tempo:    {self._beat} = {self._bpm}\n' +
             f'Time:     {seconds_to_hmsms(self.time[0])} - {seconds_to_hmsms(self.time[1])} ({seconds_to_hmsms(self.duration)})\n' +

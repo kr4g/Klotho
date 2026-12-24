@@ -192,3 +192,17 @@ def test_a_factor_that_is_not_finite_is_refused(value):
     for scale in (lambda u: u * value, lambda u: u / value):
         with pytest.raises(ValueError, match='finite'):
             scale(_ut())
+
+
+def test_the_remedy_for_a_zero_can_be_followed():
+    from klotho.chronos import TemporalUnit
+    from klotho.chronos.temporal_units.algorithms import fuse, modulate_tempo
+    u = TemporalUnit(tempus='4/4', prolatio=(1, 1))
+    for call, remedy in [
+            (lambda: modulate_tempo(u, '1/4', 0), 'Give the beats per minute'),
+            (lambda: modulate_tempo(u, 0, 60), 'Give the note value'),
+            (lambda: fuse(u, u, reference=('1/4', 0)), 'Give both'),
+            (lambda: fuse(u, u, reference=(0, 60)), 'Give both')]:
+        with pytest.raises(ValueError, match=remedy) as said:
+            call()
+        assert 'Omit' not in str(said.value)

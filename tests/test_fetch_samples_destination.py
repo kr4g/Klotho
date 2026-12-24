@@ -114,3 +114,20 @@ def test_a_link_that_is_not_shared_leaves_nothing_behind(drive, tmp_path):
     drive.files['kick.wav'] = b'kick'
     fetch_samples(DRIVE, dest=tmp_path / 'samples')
     assert _tree(tmp_path) == ['samples/kick.wav']
+
+
+@pytest.mark.parametrize('name, unzip', [('kit.zip', False), ('kit.zip', True), ('hit.wav', True)])
+def test_a_download_that_is_cut_is_tried_again(monkeypatch, tmp_path, name, unzip):
+    from klotho.utils import fetch
+
+    class Cut(io.BytesIO):
+        def read(self, *a):
+            if self.tell():
+                raise ConnectionError('cut')
+            return super().read(4)
+
+    monkeypatch.setattr(fetch, 'urlopen', lambda *a, **k: Cut(b'12345678'))
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            fetch_samples(f'https://example.org/{name}', dest=tmp_path / 'samples', unzip=unzip)
+    assert not [p for p in tmp_path.rglob('*') if p.is_file()]

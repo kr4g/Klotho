@@ -35,9 +35,15 @@ def _download_http(url, target):
     download is never mistaken for a complete file."""
     part = target.with_suffix(target.suffix + '.part')
     req = Request(url, headers={'User-Agent': 'klotho-fetch'})
-    with urlopen(req, timeout=120) as resp, part.open('wb') as out:
-        shutil.copyfileobj(resp, out)
-    part.replace(target)
+    try:
+        with urlopen(req, timeout=120) as resp, part.open('wb') as out:
+            shutil.copyfileobj(resp, out)
+        part.replace(target)
+    except BaseException:
+        # Left in dest, the half file made the next call say "already
+        # populated" and return without the samples.
+        part.unlink(missing_ok=True)
+        raise
     return target
 
 
