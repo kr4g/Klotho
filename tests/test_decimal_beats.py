@@ -36,8 +36,9 @@ def test_a_unit_keeps_the_decimal_as_written(unit, beat, meant):
     (1 / 3, '1/3'), (2 / 3, '2/3'), (1 / 7, '1/7'), (0.3333333, '1/3'), ('0.3333333', '1/3'), (1 / 12, '1/12'),
 ])
 def test_more_than_six_places_are_refused_with_the_fraction(beat, fraction):
-    with pytest.raises(ValueError, match=rf"beat='{fraction}'"):
+    with pytest.raises(ValueError, match=rf"beat='{fraction}'") as refusal:
         UT(tempus='4/4', beat=beat, bpm=60)
+    assert refusal.type is ValueError
 
 
 @pytest.mark.parametrize('beat, fraction', [(-0.25, '1/4'), (-0.1, '1/10'), ('-1/8', '1/8')])

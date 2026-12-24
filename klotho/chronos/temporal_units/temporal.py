@@ -55,7 +55,7 @@ from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
 from klotho.chronos.utils.beat import (
-    _TooManyPlaces, _beat_fraction, _check_bpm, _note_value,
+    _check_bpm, _check_places, _note_value, _read_beat,
 )
 
 from enum import Enum
@@ -886,9 +886,7 @@ def _check_beat(beat, omitting="Omit beat for the default "
     """Return *beat* as a positive ``Fraction``, or refuse it by name.
     *omitting* is the caller's remedy for zero."""
     try:
-        value = None if isinstance(beat, bool) else _beat_fraction(beat)
-    except _TooManyPlaces:
-        raise
+        value = None if isinstance(beat, bool) else _read_beat(beat)
     except (TypeError, ValueError, ArithmeticError):
         value = None
     if value is None:
@@ -896,6 +894,7 @@ def _check_beat(beat, omitting="Omit beat for the default "
             f"beat must be a note value such as '1/4'; got "
             f"{type(beat).__name__}: {beat!r}"
         )
+    _check_places(beat, value)
     if value == 0:
         raise ValueError(
             "beat cannot be zero -- a zero beat has no duration and "
