@@ -16,11 +16,14 @@ track's sound: its effects, how loud it is, where it stands, and where it goes. 
    score.add(kick,  track='kick');   score.add(snare, track='snare');   score.add(hat, track='hat')
    score.add(bass,  track='bass');   score.add(pad,   track='pad')
    score.add(theme_1, name='verse',  track='lead')
-   score.append(theme_2, name='bridge', track='lead')
-   score.append(theme_3, name='chorus', track='lead')
+   score.add(theme_2, name='bridge', track='lead', after='verse')
+   score.add(theme_3, name='chorus', track='lead', after='bridge')
 
-``score.add`` wants a track that exists, hence the loop at the top. Set the tracks whenever you like. Calling ``score.track`` again changes only the arguments you name, and each one you name
-replaces its old value. You can edit a cell and run it again.
+``score.add`` wants a track that exists, hence the loop at the top. ``after='verse'`` puts the bridge where the verse
+ends; ``score.append`` would wait for the end of the whole score, and here the drums play on underneath.
+
+Set the tracks whenever you like. Calling ``score.track`` again changes only the arguments you name, and each one you
+name replaces its old value. You can edit a cell and run it again.
 
 Eight things to do
 ------------------
@@ -33,7 +36,8 @@ Eight things to do
    score.track('pad', gain=0.5)
 
 ``gain=1`` is the level as played and ``0.5`` is half of it (6 dB less). If you think in decibels, write
-``gain=dbamp(-6)`` with ``from klotho.dynatos import dbamp``. ``mute=True`` silences a track, and
+``gain=decibel(-6)`` with ``from klotho.thetos import decibel``; sends, branches, the points of an ``Env`` and the
+levels among an effect's settings take it too. ``mute=True`` silences a track, and
 ``play(score, solo='pad')`` plays it alone, with its reverb.
 
 2. Place parts left and right
@@ -182,6 +186,8 @@ Good to know
 
 * **Order.** Declare tracks in any order; one may name another that comes later. A name that does not exist, or a loop
   (``a`` feeds ``b`` feeds ``a``), is refused when you play, with the loop written out.
+* **Slips.** ``score.track('leed', gain=0.5)`` makes a new track. When you play, a warning names every track that has no
+  notes and that nothing goes into. An effect or a setting Klotho does not know gets a warning where you write it.
 * **Where the sound goes.** Notes and incoming sound, then inserts, ``pre`` sends, ``gain``, ``width``, ``pan``, other
   sends, ``out``. ``mute`` silences the track and all its sends.
 * **Two ways to pan.** ``score.track('lead', pan=-1, pan_law='power')``. The normal law, ``'balance'``, turns the far

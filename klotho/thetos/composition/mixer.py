@@ -23,13 +23,18 @@ messages is ``klotho.utils.playback.supersonic.mixer_lowering``.
 
 from __future__ import annotations
 
+import copy
 import math
+import warnings
 from difflib import get_close_matches
 from uuid import uuid4
 
 import numpy as np
 
 from klotho.dynatos.envelopes import Envelope
+from klotho.thetos.instruments._shared import (
+    load_ss_manifest, setting_kind, without_unit,
+)
 from klotho.thetos.instruments.base import Effect
 
 __all__ = ['Parallel', 'dry', 'pre', 'over']
@@ -135,9 +140,10 @@ def is_moving(value):
 class Knob:
     """One checked mixer setting: a resting value and the curves on it."""
 
-    __slots__ = ('rest', 'curves', 'lo', 'hi')
+    __slots__ = ('rest', 'curves', 'lo', 'hi', 'kind')
 
-    def __init__(self, rest, curves, lo, hi):
+    def __init__(self, rest, curves, lo, hi, kind=None):
+        self.kind = kind
         self.rest = rest
         self.curves = curves
         self.lo = lo
@@ -157,7 +163,7 @@ class Knob:
         if isinstance(c, Envelope):
             v = float(c.values[0])
         elif callable(c):
-            v = curve_number(c(0.0), 'the function')
+            v = curve_number(c(0.0), 'the function', self.kind)
         else:
             v = float(c)
         return self.clip(v)
@@ -170,7 +176,8 @@ class Knob:
         return v
 
 
-def curve_number(v, what):
+def curve_number(v, what, kind=None):
+    v = without_unit(v, kind, what)
     if isinstance(v, (bool, np.bool_)):     # mute=lambda t: t > 2
         return float(v)
     if not _is_number(v):
@@ -178,12 +185,35 @@ def curve_number(v, what):
     return float(v)
 
 
-def knob(value, what, lo=None, hi=None, rest_allowed=True):
+def _curve_without_units(curve, kind, what):
+    """*curve* with typed units among its values turned into numbers.
+
+    A copy when there are any: the envelope belongs to the composer. Its
+    shape between two points stays its own, so decibels are converted at the
+    points and a straight line is straight in level.
+    """
+    if not isinstance(curve, Envelope):
+        return without_unit(curve, kind, what)
+    given = curve.values
+    values = [without_unit(v, kind, what) for v in given]
+    if all(a is b for a, b in zip(given, values)):
+        return curve
+    curve = copy.copy(curve)
+    curve._values = values
+    curve._at_time_cache = {}
+    return curve
+
+
+def knob(value, what, lo=None, hi=None, rest_allowed=True, kind=None):
     """Check one mixer value and return it as a :class:`Knob`.
+
+    *kind* says which typed units it understands (see
+    :func:`~klotho.thetos.instruments._shared.setting_kind`).
 
     A plain number outside ``lo..hi`` is refused; a curve is held at the
     limit while it plays, because a curve that grazes its limit is ordinary.
     """
+    value = without_unit(value, kind, what)
     if isinstance(value, bool):
         value = float(value)
     if _is_number(value):
@@ -196,18 +226,19 @@ def knob(value, what, lo=None, hi=None, rest_allowed=True):
             raise ValueError(
                 f"{what} is a plain number, and a plain number belongs on the "
                 f"notes themselves; give a curve here")
-        return Knob(v, [], lo, hi)
+        return Knob(v, [], lo, hi, kind)
     parts = list(value) if isinstance(value, (list, tuple)) else [value]
     rest, curves = None, []
     for i, part in enumerate(parts):
         if isinstance(part, bool):
             part = float(part)
         if i == 0 and len(parts) > 1 and _is_number(part):
-            rest = knob(part, what, lo, hi, rest_allowed).rest
+            rest = knob(part, what, lo, hi, rest_allowed, kind).rest
         elif isinstance(part, Over):
-            curves.append(part)
+            curves.append(Over(_curve_without_units(part.curve, kind, what),
+                               part.first, part.last))
         elif isinstance(part, Envelope) or callable(part):
-            curves.append(Over(part))
+            curves.append(Over(_curve_without_units(part, kind, what)))
         else:
             raise TypeError(
                 f"{what} must be a number, an Envelope, a function of "
@@ -215,7 +246,7 @@ def knob(value, what, lo=None, hi=None, rest_allowed=True):
                 f"got {part!r}")
     if not curves:
         raise TypeError(f"{what} is an empty list")
-    return Knob(rest, curves, lo, hi)
+    return Knob(rest, curves, lo, hi, kind)
 
 
 # ---------------------------------------------------------------------------
@@ -282,8 +313,13 @@ class Parallel:
     >>> Parallel([drive, crush], mix=0.3)          # crossfade to a chain
     """
 
-    def __init__(self, branches, mix=None):
+    def __init__(self, branches, *more, mix=None):
         self._uid = uuid4().hex[:12]
+        if len(more) == 1 and mix is None and not _holds_sound(more[0]):
+            mix = more[0]
+        elif more:
+            raise TypeError("Parallel takes its branches in one list, in "
+                            "square brackets: Parallel([dry, (0.4, effect)])")
         if mix is not None:
             self.mix = knob(mix, 'Parallel mix', 0, 1)
             if any(isinstance(x, tuple) for x in _as_list(branches)):
@@ -314,7 +350,8 @@ class Parallel:
                                     f"got {b!r}")
                 level, b = b
             self.branches.append(
-                (knob(level, f"the level of Parallel branch {i}", 0),
+                (knob(level, f"the level of Parallel branch {i}", 0,
+                      kind='level'),
                  _chain(b)))
 
     @property
@@ -339,6 +376,13 @@ class Parallel:
         if self.mix is not None:
             return f"Parallel({self.branches[1][1]!r}, mix=...)"
         return f"Parallel({[ch or dry for _, ch in self.branches]!r})"
+
+
+def _holds_sound(x):
+    """True for a branch, or anything with one inside."""
+    if isinstance(x, (list, tuple)):
+        return any(map(_holds_sound, x))
+    return x is dry or isinstance(x, (Effect, Parallel))
 
 
 def _as_list(x):
@@ -410,7 +454,8 @@ def channel_settings(name, stated):
     for key, value in stated.items():
         what = f"{key} of track {name!r}"
         if key in _LIMITS:
-            out[key] = knob(value, what, *_LIMITS[key])
+            out[key] = knob(value, what, *_LIMITS[key],
+                            kind='level' if key == 'gain' else None)
         elif key == 'pan_law':
             if value not in PAN_LAWS:
                 raise ValueError(f"pan_law of track {name!r} must be "
@@ -433,7 +478,7 @@ def channel_settings(name, stated):
                     f"notes={{'cutoff': Envelope([200, 2000])}}")
             out[key] = {
                 p: knob(v, f"{p!r} for the notes of track {name!r}",
-                        rest_allowed=False)
+                        rest_allowed=False, kind=setting_kind(p))
                 for p, v in value.items()}
     return out
 
@@ -452,8 +497,82 @@ def _sends(name, value):
                             f"it sends to")
         is_pre = isinstance(level, Pre)
         out[to] = (knob(level.level if is_pre else level,
-                        f"the send from {name!r} to {to!r}", 0), is_pre)
+                        f"the send from {name!r} to {to!r}", 0,
+                        kind='level'), is_pre)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Likely slips, pointed out and never refused
+# ---------------------------------------------------------------------------
+
+def _warn(message):
+    from klotho.thetos.composition.compositional import (
+        _klotho_caller_stacklevel,
+    )
+    warnings.warn(message, UserWarning,
+                  stacklevel=_klotho_caller_stacklevel())
+
+
+def _did_you_mean(name, known, cutoff=0.6):
+    # A track may be called 3.
+    close = isinstance(name, str) and get_close_matches(
+        name, [k for k in known if isinstance(k, str)], 1, cutoff)
+    return f" Did you mean {close[0]!r}?" if close else ""
+
+
+def warn_misspelt_effects(chain, track):
+    """Point out effects and settings of a chain the engine does not have.
+
+    A warning, because the engine ignores such a setting and a score that
+    holds one plays; and an unknown effect may still be registered later.
+    """
+    manifest = load_ss_manifest()
+    for fx in iter_effects(chain):
+        name = getattr(fx, 'defName', None)
+        # SuperSonic fetches the effects that come with it by name.
+        if not isinstance(name, str) or name.startswith('sonic-pi-'):
+            continue
+        controls = manifest.get(name)
+        if controls is None:
+            effects = [n for n, c in manifest.items()
+                       if 'inBus' in c and not n.startswith('__')]
+            _warn(f"Klotho has no effect named {name!r}, and track {track!r} "
+                  f"is silent in the browser without it."
+                  f"{_did_you_mean(name, effects)} (An effect of your own "
+                  f"has to be registered before you play.)")
+            continue
+        able = [c for c in controls if not c.endswith('Bus')]
+        for k in fx.pfields:
+            # A curve on a setting that is not there is refused when played.
+            if k in controls or is_moving(fx.pfields[k]):
+                continue
+            hint = _did_you_mean(k, able, 0.5)
+            _warn(f"effect {name!r} on track {track!r} has no setting {k!r}, "
+                  f"so it is ignored.{hint}"
+                  + ("" if hint else f" It has: {', '.join(able)}."))
+
+
+def warn_idle_tracks(tracks, playing):
+    """Point out declared tracks that nothing reaches.
+
+    *playing* are the tracks with music on them. A track others go out to,
+    send to or listen to is in use, whatever feeds those.
+    """
+    used = {'main', *playing}
+    for rec in tracks.values():
+        mixer = rec.get('mixer') or {}
+        used.add(mixer.get('out', 'main'))
+        used.update(mixer.get('sends') or ())
+        used.update(getattr(fx, 'key', None)
+                    for fx in iter_effects(rec['inserts']))
+    idle = [n for n in tracks if n not in used]
+    if not playing or not idle:
+        return
+    busy = [n for n in tracks if n in used and n != 'main']
+    _warn(' '.join(
+        f"track {n!r} has no notes and nothing goes into it, so it is "
+        f"silent.{_did_you_mean(n, busy)}" for n in idle))
 
 
 # ---------------------------------------------------------------------------
@@ -493,8 +612,7 @@ class Desk:
     def _need(self, target, who):
         if target == 'main' or target in self.names:
             return
-        close = get_close_matches(target, self.names, 1, 0.6)
-        hint = f" Did you mean {close[0]!r}?" if close else ""
+        hint = _did_you_mean(target, self.names)
         raise ValueError(f"{who} {target!r}, and there is no such track.{hint} "
                          f"Tracks: {', '.join(self.names)}.")
 

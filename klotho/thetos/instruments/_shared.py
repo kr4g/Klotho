@@ -171,6 +171,52 @@ def ss_synth_controls(def_name):
     return load_ss_manifest().get(def_name, {})
 
 
+_FREQ_UNITS = {'frequency': lambda u: u, 'midi': lambda u: u.frequency,
+               'midicent': lambda u: u.frequency}
+#: Unit types a kind of setting understands, and how each becomes its number.
+_UNITS_OF_KIND = {
+    'level': {'amplitude': lambda u: u, 'decibel': lambda u: u.amplitude},
+    'decibel': {'decibel': lambda u: u, 'amplitude': lambda u: u.decibel},
+    'frequency': _FREQ_UNITS,
+}
+
+
+def setting_kind(name):
+    """What a synth or effect setting called *name* is measured in.
+
+    ``'level'`` (a factor), ``'decibel'``, ``'frequency'`` (hertz), or
+    ``None`` for a plain number.
+    """
+    if name in ('gain', 'amp', 'makeup', 'thresh') or name.endswith('Amp'):
+        return 'level'
+    if name.endswith('Db'):
+        return 'decibel'
+    if (name in ('freq', 'tone', 'lpf', 'hpf', 'bpf')
+            or name.endswith(('Freq', 'Cut', 'LPF', 'HPF'))):
+        return 'frequency'
+    return None
+
+
+def without_unit(value, kind, what):
+    """*value* as the engine wants it when it is a typed unit.
+
+    ``decibel(-6)`` is 0.501 for a level and ``midi(69)`` is 440 for a
+    frequency. A unit that cannot be one is refused with *what* it was given
+    to. Anything else is returned as it is.
+    """
+    from klotho.topos.types import Unit
+    if not isinstance(value, Unit):
+        return value
+    known = _UNITS_OF_KIND.get(kind, {})
+    if value.unit_type not in known:
+        able = f", or one of: {', '.join(known)}" if known else ""
+        raise TypeError(f"{what} cannot be given in {value.unit_type}: "
+                        f"{value}. Use a plain number{able}")
+    if value.magnitude.ndim:
+        raise TypeError(f"{what} takes one number, got {value}")
+    return float(known[value.unit_type](value))
+
+
 def synth_has_gate(def_name):
     """Return ``True`` if the synthdef declares a ``gate`` control."""
     return 'gate' in ss_synth_controls(def_name)
