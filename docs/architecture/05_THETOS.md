@@ -113,7 +113,8 @@ Amplitude ↔ Decibel conversions use `ampdb` / `dbamp` from dynatos.
 
 ### Arithmetic
 
-NumPy functions keep the unit, and comparisons return plain booleans.
+NumPy's elementwise functions (ufuncs) keep the unit, and comparisons
+return plain booleans.
 Two different units raise `TypeError` instead of combining:
 `np.add(cent(700), ratio('3/2'))` has no answer.  Two quantities in the
 same unit combine (a real onset and a real duration are both seconds),

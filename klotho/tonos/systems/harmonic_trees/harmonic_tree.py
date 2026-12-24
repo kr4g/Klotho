@@ -32,7 +32,9 @@ def _check_factor(factor, equave):
             f"HarmonicTree cannot use factor {factor!r}: a factor is a number, "
             f"such as 3, Fraction(1, 2) or 2.76."
         )
-    if factor == 0 or not math.isfinite(factor):
+    # An exact number is finite however large, and may not fit a float.
+    if factor == 0 or not (isinstance(factor, numbers.Rational)
+                           or math.isfinite(factor)):
         raise ValueError(
             f"HarmonicTree cannot use factor {factor!r}: a factor multiplies "
             f"every harmonic below it, so it must be finite and not 0."

@@ -149,3 +149,30 @@ def test_a_unit_of_your_own():
     u = np.add(Unit([1, 2], 'steps', 'st'), 1)
     assert (u.unit_type, u.unit_symbol) == ('steps', 'st')
     assert str(u[0]) == '2 st'
+
+
+def test_a_unit_named_as_output_or_starting_value_is_checked_too():
+    with pytest.raises(TypeError, match='add cannot combine cent'):
+        np.add(cent([1.0, 2.0]), 1, out=frequency([0.0, 0.0]))
+    with pytest.raises(TypeError, match='maximum cannot combine cent'):
+        np.max(cent([1, 2]), initial=ratio(5))
+    assert float(np.max(cent([1, 2]), initial=cent(5))) == 5
+    target = cent([0.0, 0.0])
+    np.add(cent([1.0, 2.0]), 1, out=target)
+    assert list(target.magnitude) == [2, 3]
+
+
+def test_frequencies_times_ratios_element_by_element():
+    fifths = np.multiply(frequency([100, 200]), ratio(['3/2', '5/4']))
+    assert fifths.unit_type == 'frequency' and fifths.magnitude.dtype == float
+    assert list(fifths.magnitude) == [150, 250]
+
+
+def test_the_level_converters_look_at_the_unit():
+    from klotho.dynatos.dynamics import ampdb, dbamp
+    from klotho.dynatos.types import amplitude, decibel
+    assert ampdb(amplitude(0.1)) == pytest.approx(-20) and dbamp(decibel(-20)) == pytest.approx(0.1)
+    with pytest.raises(TypeError, match='dbamp converts decibel; got amplitude'):
+        dbamp(amplitude(0.5))
+    with pytest.raises(TypeError, match='ampdb converts amplitude; got frequency'):
+        ampdb(frequency(440))

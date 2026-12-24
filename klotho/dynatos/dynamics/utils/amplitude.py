@@ -41,6 +41,13 @@ def _unwrap(array):
     return float(array) if array.ndim == 0 else array
 
 
+def _refuse_unit(value, expected, verb):
+    """Refuse a typed unit that counts something else than *verb* converts."""
+    kind = getattr(value, 'unit_type', expected)
+    if kind != expected:
+        raise TypeError(f"{verb} converts {expected}; got {kind}: {value}")
+
+
 def ampdb(amp: float) -> float:
     """
     Convert amplitude to decibels (dB).
@@ -62,6 +69,7 @@ def ampdb(amp: float) -> float:
         NaN. Both used to return NaN, which then propagated silently through
         ``Dynamic.amp`` and ``Amplitude.decibel``.
     """
+    _refuse_unit(amp, 'amplitude', 'ampdb')
     array = _as_float_array(amp, 'amplitude')
     if bool(np.any(array < 0)):
         raise ValueError(
@@ -95,5 +103,6 @@ def dbamp(db: float) -> float:
         If any value is NaN, which would otherwise reach ``Dynamic.amp`` and
         every amplitude computed from it.
     """
+    _refuse_unit(db, 'decibel', 'dbamp')
     array = _as_float_array(db, 'decibel level')
     return _unwrap(10.0 ** (array / 20.0))

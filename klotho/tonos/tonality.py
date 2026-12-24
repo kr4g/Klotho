@@ -246,7 +246,10 @@ class Tonality:
                     moved[symbol] = entry
                 else:
                     moved[symbol] = entry.root(
-                        Pitch._from_exact_freq(entry.reference_pitch.freq * factor))
+                        Pitch._from_exact_freq(
+                            entry.reference_pitch.freq * factor,
+                            exact=entry.reference_pitch._exact
+                            * pitch._exact / self._tonic._exact))
             new._chords = moved
         return new
 
@@ -580,8 +583,9 @@ def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
 
 def _tritone_substitute(symbol):
     """The tritone substitute of an approach chord, or None if it is not a
-    dominant: an unaltered upper-case V, with no suffix or one that starts
-    with a figure (``V``, ``V7``, ``V9``, but not ``Vmaj7`` or ``v7``).
+    dominant: an unaltered upper-case V whose suffix leaves its major third
+    and minor seventh alone (``V``, ``V7``, ``V9``, ``V+7``, ``Valt``,
+    ``Vsus4``), so not ``Vmaj7``, ``Vm7``, ``Vdim`` or ``v7``.
 
     An applied dominant keeps its slash part: ``V7/V`` gives ``bII7/V``.
     """
@@ -592,7 +596,7 @@ def _tritone_substitute(symbol):
         return None
     if accidental or case != 'U' or degree != 4:
         return None
-    if suffix and not suffix[0].isdigit():
+    if suffix.startswith(('maj', 'M', 'm', 'dim', 'o', '°', 'ø')):
         return None
     return 'bII7' + slash + rest
 

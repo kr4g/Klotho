@@ -193,3 +193,12 @@ TEN = (1, (4, 3, 3))      # ten parts in the time of one: not a power of two
 ])
 def test_measure_complexity_looks_at_every_group(s, expected):
     assert A.measure_complexity(s) is expected
+
+
+@pytest.mark.parametrize('wrap', [np.array, iter, list, lambda s: (x for x in s)])
+def test_any_sequence_of_good_weights_will_do(wrap):
+    # As in the RhythmTree constructor.
+    from klotho.chronos.rhythm_trees.algorithms import measure_ratios, sum_proportions
+    assert measure_ratios(wrap((1, 2, -1))) == (F(1, 4), F(1, 2), F(-1, 4))
+    assert sum_proportions(wrap((1, 2, -1))) == 4
+    assert measure_ratios(subdivs=wrap((1, 1))) == (F(1, 2),) * 2

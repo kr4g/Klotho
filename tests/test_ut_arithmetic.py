@@ -215,10 +215,10 @@ class TestZeroAndNegative:
             src() * Fraction(-1, 1)
         assert 'negative' in str(exc.value).lower()
 
-    def test_the_constructor_would_have_swallowed_the_sign(self):
-        # why negatives raise rather than pass through: TemporalUnit.__init__
-        # absolutizes the tempus, so `ut * -1` would read back as `ut * 1`
-        assert TemporalUnit(tempus=Meas(-4, 4)).tempus == Meas(4, 4)
+    def test_the_constructor_refuses_a_negative_signature_too(self):
+        # It used to drop the sign, so `ut * -1` would have read as `ut * 1`.
+        with pytest.raises(ValueError, match="tempus cannot be negative"):
+            TemporalUnit(tempus=Meas(-4, 4))
 
 
 class TestTrueDiv:

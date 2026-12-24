@@ -52,3 +52,13 @@ def test_the_default_call_draws_as_before():
             expected += [f'ii7/{target}', f"{'bII7' if sub else 'V7'}/{target}"]
         expected.append(symbol)
     assert approach(word, 0.6, tritone=0.5, rng=7) == expected
+
+
+@pytest.mark.parametrize('dominant', ['V', 'V7', 'V9', 'V+', 'V+7', 'V7#5', 'Valt', 'Vsus4'])
+def test_every_kind_of_dominant_is_swapped(dominant):
+    assert approach(['I'], 1.0, with_=(dominant,), tritone=1.0, rng=1) == ['bII7/I', 'I']
+
+
+@pytest.mark.parametrize('other', ['Vmaj7', 'VM7', 'Vm7', 'Vdim', 'Vo7', 'Vø7', 'v7', 'bV7', 'IV7'])
+def test_a_chord_on_the_fifth_degree_that_is_no_dominant_is_kept(other):
+    assert approach(['I'], 1.0, with_=(other,), tritone=1.0, rng=1) == [f'{other}/I', 'I']
