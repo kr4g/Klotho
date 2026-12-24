@@ -70,3 +70,14 @@ def test_a_batch_that_leaves_two_tracks_cuts_once_at_the_end():
         uc._rt.set_mfields(c, group='perc')
         uc._rt.set_mfields(d, group='perc')
     assert _slurs(uc) == [(a, b), (c, d)]
+
+
+def test_an_error_inside_a_batch_does_not_leave_a_slur_across_two_tracks():
+    uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1))
+    a, b, c, d = uc._rt.leaf_nodes
+    uc.apply_slur(node=uc._rt.root)
+    with pytest.raises(KeyError):
+        with uc._rt.batch_writes():
+            uc._rt.set_mfields(c, group='perc')
+            raise KeyError
+    assert _slurs(uc) == [(a, b)]

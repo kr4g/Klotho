@@ -41,3 +41,17 @@ def test_a_label_is_no_field():
     tree = ParameterTree(1, (1, 1))
     tree.add_child(tree.root, label=2)
     assert tree.pfields == []
+
+
+def test_what_a_grafted_rhythm_carries_is_no_parameter():
+    from klotho.chronos import RhythmTree
+    tree = ParameterTree(1, (1, 1))
+    tree.graft_subtree(1, RhythmTree(subdivisions=(1, 1)))
+    assert tree.pfields == []
+
+
+def test_a_child_put_between_others_brings_its_fields():
+    tree = ParameterTree(1, (1, 1))
+    child = tree.insert_child(tree.root, 1, amp=0.9)
+    assert [tree.get_pfield(n, 'amp') for n in tree.successors(tree.root)] == [None, 0.9, None]
+    assert tree.get_pfield(child, 'amp') == 0.9

@@ -170,8 +170,8 @@ uc.leaves.set_pfields(freq=pitches)
 ```
 
 (`klotho.types` unit wrappers lower fine — the converter coerces them
-to plain numbers.  What the SC event validator *does* reject is a raw
-Python **list** as a pfield value: use a tuple for a chord/poly value,
+to plain numbers.  What `set_pfields` *does* refuse is a raw Python
+**list** as a pfield value: use a tuple for a chord/poly value,
 or `Pattern([...])` to cycle values across nodes.)
 
 The API is `set_pfields(node, **kwargs)` where the target is a node or

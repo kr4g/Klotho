@@ -1370,6 +1370,9 @@ class RhythmTree(Tree):
 
         Notes
         -----
+        The children take the node's place. When that takes a renumbering, a
+        node id kept from before can name another note.
+
         **``prune`` preserves the Tempus.** Deleting a beat with ``prune``
         does not shorten the bar -- the surviving beats dilate to fill it. In
         Haddad's algebra this is **extraction** (- in a circle), not

@@ -181,3 +181,21 @@ def test_one_rest_and_one_note_keep_their_type(name, kind, label):
 ])
 def test_the_type_of_a_tuple(prolatio, label):
     assert TemporalUnit(tempus='4/4', prolatio=prolatio).type.name == label
+
+
+@pytest.mark.parametrize('start, edit, name', [
+    ((1,), lambda u: u.subdivide(u._rt.leaf_nodes[0], (1, 1, 1)), 'SUBDIVISION'),
+    ('d', lambda u: u.subdivide(u._rt.leaf_nodes[0], (1, 1)), 'SUBDIVISION'),
+    ((1,), lambda u: u.make_rest(u._rt.leaf_nodes[0]), 'REST'),
+    ('r', lambda u: u.make_sounding(u._rt.leaf_nodes[0]), 'DURATION'),
+    ('p', lambda u: u.subdivide(u._rt.leaf_nodes[0], (1, 1)), 'SUBDIVISION'),
+    ('p', lambda u: u.make_rest(u._rt.leaf_nodes[0]), 'SUBDIVISION'),
+    ('p', lambda u: None, 'PULSE'),
+])
+@pytest.mark.parametrize('cls', ['TemporalUnit', 'CompositionalUnit'])
+def test_the_type_is_that_of_the_rhythm_as_it_stands(cls, start, edit, name):
+    from klotho import chronos, thetos
+    unit = getattr(chronos if cls == 'TemporalUnit' else thetos, cls)(tempus='4/4', prolatio=start)
+    edit(unit)
+    assert unit.type.name == name
+    assert f'Prolatio: {name.capitalize()}' in str(unit)

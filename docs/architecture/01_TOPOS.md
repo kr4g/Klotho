@@ -388,10 +388,11 @@ so the unit registers an observer rather than wrapping every verb.
 
 Two limits are the useful half:
 
-- **A pure deletion raises no relocation.**  `prune` and
-  `remove_subtree` notify layers only; an owner outside the tree is not
-  told, and purges in its own deleter — which is what
-  `CompositionalUnit.prune` and `.remove_subtree` do.
+- **A pure deletion raises no relocation.**  `remove_subtree` notifies
+  layers only, and so does `prune` unless it has to move content between
+  ids to put a dissolved group's children where the group was.  An owner
+  outside the tree is not told of a death, and purges in its own deleter —
+  which is what `CompositionalUnit.prune` and `.remove_subtree` do.
 - **A clone gets no observer.**  `subtree`, `from_tree_structure`,
   `structural_clone` and `__deepcopy__` all set it back to `None`: the
   clone belongs to a different owner, which rebinds itself.  If it

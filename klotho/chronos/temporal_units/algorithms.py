@@ -571,7 +571,9 @@ def _check_reference(reference, verb, advice):
             f"{verb}'s reference must be a 2-tuple (beat, bpm); got "
             f"{reference!r}. {advice}"
         )
-    return _check_beat(reference[0]), _check_bpm(reference[1])
+    remedy = "Give both, for example reference=('1/4', 60)."
+    return (_check_beat(reference[0], remedy),
+            _check_bpm(reference[1], remedy))
 
 
 def fuse(*operands, reference=None):
@@ -1449,8 +1451,9 @@ def modulate_tempo(ut: Union[TemporalUnit, 'CompositionalUnit'], beat: Union[Fra
     """
     from klotho.thetos.composition.compositional import CompositionalUnit
 
-    new_beat = _check_beat(beat)
-    bpm = _check_bpm(bpm)
+    new_beat = _check_beat(beat, "Give the note value that is the beat, "
+                                 "for example '1/4'.")
+    bpm = _check_bpm(bpm, "Give the beats per minute, for example 60.")
     # ratio x span as one exact Fraction, then applied to the tempus as
     # raw ints -- Fraction reduces ratio*span internally, but the tempus'
     # own numerator/denominator are never cancelled against each other

@@ -267,11 +267,13 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
     def batch_writes(self):
         """See :meth:`GraphCore.batch_writes`. A run of changes of voice cuts
         slurs and envelopes once, against the voices as they end up."""
-        with super().batch_writes():
-            yield self
-        if self._voice_changed_in_batch and not self._write_batch_depth:
-            self._voice_changed_in_batch = False
-            self._announce_leaf_surface_change()
+        try:
+            with super().batch_writes():
+                yield self
+        finally:
+            if self._voice_changed_in_batch and not self._write_batch_depth:
+                self._voice_changed_in_batch = False
+                self._announce_leaf_surface_change()
 
     def set_instrument(self, node, instrument):
         """Bind an instrument at *node*, then announce the surface change.
@@ -2931,7 +2933,7 @@ class CompositionalUnit(TemporalUnit):
         **kwargs
             Parameter field names and values. Value types:
 
-            - Scalar: set directly on target node(s) (includes tuples, lists, or any non-callable/non-Pattern value)
+            - Scalar: set directly on target node(s) (includes tuples, or any non-callable/non-Pattern value)
             - Callable: evaluated once per target node. It receives the
               node's DistributionContext if it has a positional parameter
               without a default (``lambda c: ...``, ``lambda c, ch=ch: ...``),
@@ -4479,9 +4481,9 @@ class CompositionalUnit(TemporalUnit):
             # ``leaf_nodes[0]`` and ``leaf_nodes[-1]``, so a spec stored out
             # of order puts the arc's markers on the wrong notes (SLUR-A3).
             #
-            # ``eligible``: when the edit can say what it placed
-            # (``move_subtree`` can), a note may arrive as growth only if the
-            # edit placed its head or its head was already under THIS arc --
+            # ``eligible``: a note may arrive as growth only if the edit placed
+            # it (``move_subtree`` says what it carried; any other edit is
+            # compared with the surface before it) or placed its head or its head was already under THIS arc --
             # a member, or the tie tail of one. (Judged at the head: a tie
             # group is one note.) A move REORDERS notes that already existed,
             # so it can leave a note the composer never slurred between two
@@ -4767,12 +4769,10 @@ class CompositionalUnit(TemporalUnit):
         # leaf the composer looked at and did not select, and the two are
         # structurally identical. Newness is not derivable from the mapping
         # -- the announcement passes an identity mapping over the post-edit
-        # nodes -- so the one verb that can say what it placed says it
-        # through ``eligible``: ``move_subtree``, which reorders leaves that
-        # already existed and is therefore the verb that can leave a note
-        # the composer did not select BETWEEN members (SLUR-A2). Both halves
-        # pass it, through ``_growth_eligible`` (the envelope half since F32).
-        # Every other edit is compared with the surface before it.
+        # nodes -- so it comes in through ``eligible``. ``move_subtree``,
+        # which reorders leaves that already existed and can leave a note the
+        # composer did not select BETWEEN members (SLUR-A2), says what it
+        # carried; every other edit is compared with the surface before it.
         #
         # Newness alone does not open the edges: a note added beside a slurred
         # pair is new and was not selected. What opens them is ``groups``, the
@@ -5246,6 +5246,11 @@ class CompositionalUnit(TemporalUnit):
 
     def prune(self, node):
         """Remove a node and promote its children, healing slurs/envelopes that referenced it.
+
+        The children take the node's place. When that takes a renumbering, a
+        node id or handle kept from before can name another note (see
+        :meth:`~klotho.topos.graphs.trees.Tree.prune`); fields, instruments,
+        slurs and envelopes go with their notes.
 
         Raises ``ValueError``, changing nothing, if the unit would be left
         with a bare root (see
