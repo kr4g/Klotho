@@ -661,7 +661,7 @@ uc.apply_envelope(env, pfields='amp', node=uc.root)
 Full signature:
 
 ```python
-apply_envelope(envelope, pfields, node, offset=0, take=None,
+apply_envelope(envelope, pfields, node, *, offset=0, take=None,
                scope="span", control=False, endpoint=True)
 ```
 

@@ -234,7 +234,7 @@ uc.apply_envelope(env, pfields='amp', node=uc.root)
 ```
 
 The full signature is
-`apply_envelope(envelope, pfields, node, offset=0, take=None, scope="span", control=False, endpoint=True)`.
+`apply_envelope(envelope, pfields, node, *, offset=0, take=None, scope="span", control=False, endpoint=True)`.
 
 ### What Happens Internally
 
