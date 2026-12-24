@@ -120,6 +120,32 @@ class RealTimeLayer(TreeLayer):
     derived_keys = frozenset({'real_onset', 'real_duration'})
 
 
+class EnvelopeValue(float):
+    """A number an envelope wrote into a note, and which envelope wrote it.
+
+    An ordinary ``float`` to whoever reads it. ``env_id`` is the author, and
+    it sits in the value so that it goes wherever the value goes: through a
+    move, a split, a copy or a pickle, with no second record to keep in step.
+    Any other write replaces it, so a note's value is an envelope's exactly
+    when the envelope was the last to write it.
+    """
+
+    __slots__ = ('env_id',)
+
+    def __new__(cls, value, env_id):
+        self = super().__new__(cls, value)
+        self.env_id = env_id
+        return self
+
+    def __reduce__(self):
+        return EnvelopeValue, (float(self), self.env_id)
+
+
+def plain_value(value):
+    """*value* without its author: what a composer passing it on means."""
+    return float(value) if type(value) is EnvelopeValue else value
+
+
 class ParameterLayer(TreeLayer):
     """Layer owning per-node parameter/meta overrides, instruments, and the
     effective-value cache. Setting a value on a node makes it effective for all
@@ -446,13 +472,37 @@ class ParameterLayer(TreeLayer):
     def set_pfields(self, tree, node, **kwargs):
         """Register the keys and write pfield overrides at *node*.
 
-        The write CASCADES: see :meth:`_overwrite_descendants`.
+        The write CASCADES: see :meth:`_overwrite_descendants`. A value read
+        off an envelope and passed in here is the caller's from now on.
         """
         self._reject_reserved_keys(tree, kwargs.keys(), 'pfield')
-        self._pfields.update(kwargs.keys())
+        self._write_pfields(
+            tree, node, {k: plain_value(v) for k, v in kwargs.items()})
+        self._announce_authored(tree, node, kwargs, below=False)
+
+    @staticmethod
+    def _announce_authored(tree, node, names, below=True):
+        """Tell the tree that somebody wrote, or cleared, these pfields."""
+        heard = getattr(tree, '_pfields_authored', None)
+        if heard is not None:
+            heard(node, names, below)
+
+    def _announce_removed(self, tree, node, names):
+        """A note whose value somebody unset reads its default from now on. On
+        a group nothing is announced: the notes under it kept what they had.
+        """
+        if not tree.out_degree(node):
+            self._announce_authored(tree, node, names, below=False)
+
+    def _write_pfields(self, tree, node, values):
+        """Write as :meth:`set_pfields` does, checking and announcing nothing.
+
+        The door an envelope writes through: what it writes keeps its author.
+        """
+        self._pfields.update(values)
         cache = self._effective_cache
-        self._overwrite_descendants(tree, node, set(kwargs))
-        tree._write_node_data(node, kwargs, replace=False)
+        self._overwrite_descendants(tree, node, set(values))
+        tree._write_node_data(node, values, replace=False)
         if cache is not None:
             # the write's invalidation sweep dropped the cache; restore it
             # and patch just the written subtree (read-after-write loops
@@ -476,7 +526,7 @@ class ParameterLayer(TreeLayer):
             tree, node, {mfield_storage_key(k) for k in kwargs})
         tree._write_node_data(
             node,
-            {mfield_storage_key(k): v for k, v in kwargs.items()},
+            {mfield_storage_key(k): plain_value(v) for k, v in kwargs.items()},
             replace=False,
         )
         if cache is not None:
@@ -654,6 +704,7 @@ class ParameterLayer(TreeLayer):
         self._pop_storage_keys(
             tree, node,
             [s for k in keys for s in (k, mfield_storage_key(k))])
+        self._announce_removed(tree, node, keys)
 
     def remove_pfields(self, tree, node, keys):
         """Delete the given PFIELD overrides at *node*; same-named mfields stay.
@@ -675,6 +726,7 @@ class ParameterLayer(TreeLayer):
         keys = list(keys)
         self._reject_reserved_keys(tree, keys, 'pfield')
         self._pop_storage_keys(tree, node, keys)
+        self._announce_removed(tree, node, keys)
 
     def remove_mfields(self, tree, node, keys):
         """Delete the given MFIELD overrides at *node*; same-named pfields stay.
@@ -721,6 +773,7 @@ class ParameterLayer(TreeLayer):
                         if k in keys:
                             del raw[k]
                 self._node_instruments.pop(n, None)
+            self._announce_authored(tree, node, self._pfields)
         self._effective_cache = None
 
 
@@ -816,6 +869,7 @@ class ParameterApiMixin:
                     self._param_layer._node_instruments[mapped] = copy.deepcopy(instrument)
 
             self._param_layer._effective_cache = None
+            self._own_arrived_pfields(mapping.values())
 
         if kept:
             # Must go back through the parameter API: on a CompositionalTree
@@ -823,6 +877,13 @@ class ParameterApiMixin:
             # handed to update_node_data.
             pfields = {k: v for k, v in kept.items()
                        if not is_mfield_storage_key(k)}
+            # What an envelope wrote on this note is not a write over the
+            # figure that replaces it.
+            drawn = {k: pfields.pop(k) for k, v in list(pfields.items())
+                     if type(v) is EnvelopeValue}
+            if drawn:
+                self._write_node_data(graft_result, drawn, replace=False)
+                self._param_layer._effective_cache = None
             mfields = {mfield_name(k): v for k, v in kept.items()
                        if is_mfield_storage_key(k)}
             if pfields:
@@ -831,6 +892,21 @@ class ParameterApiMixin:
                 self.set_mfields(graft_result, **mfields)
 
         return graft_result
+
+    def _own_arrived_pfields(self, nodes):
+        """Pfields that arrived with a figure are that figure's own.
+
+        An envelope of the unit they came from means nothing here, so they
+        become plain numbers, and they are announced as written.
+        """
+        layer = self._param_layer
+        for node in nodes:
+            raw = self._rx[node]
+            names = [k for k in raw if k in layer._pfields]
+            for k in names:
+                raw[k] = plain_value(raw[k])
+            if names:
+                layer._announce_authored(self, node, names, below=False)
 
     @property
     def pfields(self):
