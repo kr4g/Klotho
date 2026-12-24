@@ -1,4 +1,5 @@
 from fractions import Fraction
+import numbers
 from sympy import factorint, primepi, isprime
 from typing import Union, Dict, List, Optional, Sequence
 from functools import lru_cache
@@ -18,8 +19,9 @@ def to_factors(value: Union[int, Fraction, str]) -> Dict[int, int]:
     Parameters
     ----------
     value : int, Fraction, or str
-        The value to factorize. Can be an integer, Fraction object, or
-        string representation of a fraction (e.g., '3/2').
+        The value to factorize. Can be an integer (a numpy integer too),
+        Fraction object, or string representation of a fraction (e.g.,
+        '3/2'). A float is refused: it is rarely the ratio that was meant.
 
     Returns
     -------
@@ -63,15 +65,15 @@ def to_factors(value: Union[int, Fraction, str]) -> Dict[int, int]:
     >>> to_factors('5/4')
     {5: 1, 2: -2}
     """
-    match value:
-        case int() as i:
-            ratio = Fraction(i, 1)
-        case Fraction() as f:
-            ratio = f
-        case str() as s:
-            ratio = Fraction(s)
-        case _:
-            raise TypeError("Unsupported type")
+    if isinstance(value, str):
+        ratio = Fraction(value)
+    elif isinstance(value, numbers.Rational):
+        ratio = Fraction(int(value.numerator), int(value.denominator))
+    else:
+        raise TypeError(
+            f"to_factors takes an int, a Fraction or a string such as '3/2'; "
+            f"got {type(value).__name__}: {value!r}."
+        )
     if ratio <= 0:
         raise ValueError(
             f"to_factors requires a positive value, got {value!r}. Prime "
@@ -104,12 +106,20 @@ def from_factors(factors: Dict[int, int]) -> Fraction:
     factors : Dict[int, int]
         Dictionary mapping prime numbers to their exponents. Positive
         exponents represent factors in the numerator, negative exponents
-        represent factors in the denominator.
+        represent factors in the denominator. An exponent of 0 is allowed
+        and changes nothing; :func:`to_factors` does not write it back.
 
     Returns
     -------
     Fraction
         The reconstructed fraction from the prime factorization.
+
+    Raises
+    ------
+    TypeError
+        If an exponent is not a whole number.
+    ValueError
+        If a key is not a prime.
 
     Examples
     --------
@@ -131,6 +141,17 @@ def from_factors(factors: Dict[int, int]) -> Fraction:
     numerator = 1
     denominator = 1
     for prime, exp in factors.items():
+        if not isinstance(prime, numbers.Integral) or not isprime(int(prime)):
+            raise ValueError(
+                f"the keys of a factorization must be primes; got {prime!r}. "
+                f"Split it into its prime factors, e.g. {{2: 2}} for 4."
+            )
+        if isinstance(exp, bool) or not isinstance(exp, numbers.Integral):
+            raise TypeError(
+                f"the exponent of {prime} must be a whole number; got "
+                f"{type(exp).__name__}: {exp!r}."
+            )
+        prime, exp = int(prime), int(exp)      # numpy integers overflow
         if exp > 0:
             numerator *= prime ** exp
         elif exp < 0:
@@ -256,6 +277,21 @@ def factors_to_lattice_vector(factors: Dict[int, int], vector_size: Optional[int
     arr.setflags(write=False)
     return arr
 
+def _exact_ratio(ratio) -> Fraction:
+    """The ratio as a Fraction; a float is refused, whatever its value.
+
+    ``Fraction(0.1)`` is 3602879701896397/36028797018963968, and factoring a
+    number of that size takes so long that a notebook looks frozen.
+    """
+    if isinstance(ratio, numbers.Real) and not isinstance(ratio, numbers.Rational):
+        raise TypeError(
+            f"ratio must be an int, a Fraction or a string; got "
+            f"{type(ratio).__name__}: {ratio!r}. A float is not exact: write "
+            f"Fraction(1, 10) or '1/10', not 0.1."
+        )
+    return Fraction(ratio)
+
+
 def ratio_to_coordinate(
     ratio: Union[int, Fraction, str],
     vector_size: Optional[int] = None,
@@ -275,7 +311,7 @@ def ratio_to_coordinate(
     Parameters
     ----------
     ratio : int | Fraction | str
-        Ratio to convert.
+        Ratio to convert. Floats are not accepted.
     vector_size : int, optional
         Output length. If larger than required, result is zero-padded.
         If smaller, raises ``ValueError``.
@@ -293,19 +329,19 @@ def ratio_to_coordinate(
     Raises
     ------
     TypeError
-        If generator values include floats.
+        If the ratio or a generator is a float.
     ValueError
         If the basis is invalid, if representation is not unique/integer, or if
         ``vector_size`` is inconsistent.
     """
-    ratio_fraction = Fraction(ratio)
+    ratio_fraction = _exact_ratio(ratio)
     if generators is None:
         factors = to_factors(ratio_fraction)
         return factors_to_lattice_vector(factors, vector_size)
 
     parsed_generators: List[Fraction] = []
     for g in generators:
-        if isinstance(g, float):
+        if isinstance(g, (float, np.floating)):
             raise TypeError("generators must be int, Fraction, or str; floats are not supported")
         parsed_generators.append(Fraction(g))
     if not parsed_generators:
@@ -380,7 +416,7 @@ def ratios_to_coordinates(
     Parameters
     ----------
     ratios : sequence[int | Fraction | str]
-        Ratios to convert.
+        Ratios to convert. Floats are not accepted.
     vector_size : int, optional
         Target output length for each coordinate vector.
     generators : sequence[int | Fraction | str], optional
@@ -392,10 +428,15 @@ def ratios_to_coordinates(
     -------
     list[numpy.ndarray]
         Immutable coordinate vectors aligned with input order.
+
+    Raises
+    ------
+    TypeError
+        If a ratio or a generator is a float.
     """
     ratios_list = list(ratios)
     if generators is None and vector_size is None:
-        all_factors = [to_factors(Fraction(ratio)) for ratio in ratios_list]
+        all_factors = [to_factors(_exact_ratio(ratio)) for ratio in ratios_list]
         all_primes = set()
         for factors in all_factors:
             all_primes.update(factors.keys())

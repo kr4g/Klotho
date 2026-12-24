@@ -42,15 +42,15 @@ systems.
 
 | Function | Description |
 |---|---|
-| `monzo_from_ratio(ratio, primes)` | Ratio → prime-exponent (monzo) vector |
+| `monzo_from_ratio(ratio, primes)` | Ratio → prime-exponent (monzo) vector; a ratio that needs a prime outside `primes` is refused |
 | `ratio_from_monzo(monzo, primes)` | Monzo vector → `Fraction` ratio |
 | `basis_matrix(primes, generators)` | Build a basis matrix from primes and generator ratios |
 | `is_unimodular(matrix)` | Check if basis matrix has determinant ±1 |
-| `change_of_basis(coords, from_basis, to_basis)` | Transform coordinates between bases |
-| `prime_to_generator_coords(prime_coords, generators)` | Prime-exponent vector → generator coordinates |
-| `generator_to_prime_coords(gen_coords, generators)` | Generator coordinates → prime-exponent vector |
-| `ratio_from_prime_coords(coords)` | Prime-exponent vector → `Fraction` ratio |
-| `ratio_from_generator_coords(coords, generators)` | Generator coordinates → `Fraction` ratio |
+| `change_of_basis(primes, generators)` | The matrices `(A, A_inv)` between generator and prime coordinates; refuses generators that are not unimodular |
+| `prime_to_generator_coords(prime_coords, A_inv)` | Prime-exponent vector → generator coordinates |
+| `generator_to_prime_coords(gen_coords, A)` | Generator coordinates → prime-exponent vector |
+| `ratio_from_prime_coords(primes, prime_coords)` | Prime-exponent vector → `Fraction` ratio |
+| `ratio_from_generator_coords(generators, gen_coords)` | Generator coordinates → `Fraction` ratio |
 
 **Dependencies:** `numpy`, `sympy` (for prime tests)
 
@@ -74,10 +74,10 @@ Core numeric operations used throughout chronos and tonos.
 | Function | Description |
 |---|---|
 | `to_factors(value)` | Prime factorization of an int/Fraction (dict of prime → exponent) |
-| `from_factors(factors)` | Reconstruct a `Fraction` from prime factors |
+| `from_factors(factors)` | Reconstruct a `Fraction` from prime factors; a key that is not a prime is refused |
 | `nth_prime(prime)` | 1-based **index** of a given prime in the prime sequence (inverse lookup) |
 | `factors_to_lattice_vector(factors, vector_size=None)` | Prime factors → exponent vector |
-| `ratio_to_coordinate(ratio, …)` | `Fraction` → prime-exponent coordinate |
+| `ratio_to_coordinate(ratio, …)` | `Fraction` → prime-exponent coordinate; a float is refused |
 | `ratios_to_coordinates(ratios, …)` | Batch version |
 
 (`normalize_sum` and `invert` live in `lists.py`, not here — see 1.5.)

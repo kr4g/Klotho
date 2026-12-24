@@ -1,6 +1,8 @@
 import numbers
 from fractions import Fraction
 from typing import Union, List
+
+import numpy as np
 from sympy import isprime
 
 __all__ = [
@@ -17,12 +19,14 @@ def _as_whole_number(value) -> int:
     non-integer into a perfectly plausible prime. This checks first.
     Integral types (including numpy integers) pass straight through; every
     other value goes via ``Fraction``, which keeps the string and
-    ``Fraction`` inputs that already worked.
+    ``Fraction`` inputs that already worked. ``Fraction`` refuses the numpy
+    floats other than ``float64``, so they are read as their exact ratio.
     """
     if isinstance(value, numbers.Integral):
         return int(value)
     try:
-        as_fraction = Fraction(value)
+        as_fraction = (Fraction(*value.as_integer_ratio())
+                       if isinstance(value, np.floating) else Fraction(value))
     except (TypeError, ValueError, ZeroDivisionError, OverflowError):
         raise ValueError(f"primes must be whole numbers, got {value!r}") from None
     if as_fraction.denominator != 1:
@@ -117,8 +121,11 @@ def validate_primes(primes: List[Union[int, float]]) -> List[int]:
     
     Parameters
     ----------
-    primes : List[int or float]
-        List of values to validate as primes.
+    primes : List[int or float or str]
+        List of values to validate as primes. A whole-valued float
+        (``3.0``, numpy floats too) and a string that spells a whole number
+        (``'3'``) are read as that integer. One bare string is refused:
+        ``'35'`` is not the list 3, 5.
 
     Returns
     -------
@@ -130,6 +137,8 @@ def validate_primes(primes: List[Union[int, float]]) -> List[int]:
     ValueError
         If any value is not a whole number, is not prime, or if there are
         duplicates.
+    TypeError
+        If *primes* is a string instead of a list.
 
     Notes
     -----
@@ -162,6 +171,11 @@ def validate_primes(primes: List[Union[int, float]]) -> List[int]:
         ...
     ValueError: primes must be whole numbers, got 2.5
     """
+    if isinstance(primes, str):
+        raise TypeError(
+            f"primes must be a list of primes; got the string {primes!r}. "
+            f"Write e.g. [2, 3, 5]."
+        )
     primes = [_as_whole_number(p) for p in primes]
     if len(set(primes)) != len(primes):
         raise ValueError("primes must be unique")
