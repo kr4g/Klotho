@@ -11,7 +11,7 @@ See: https://support.ircam.fr/docs/om/om6-manual/co/RT.html
 import numbers
 from collections.abc import Iterable
 from fractions import Fraction
-from math import lcm
+from math import isfinite, lcm
 from typing import Union, Tuple
 from tabulate import tabulate
 
@@ -489,7 +489,9 @@ class RhythmTree(Tree):
         Parameters
         ----------
         ratios : tuple of Fraction, float, or str
-            The proportional ratios for each leaf.
+            The proportional ratios for each leaf. A float is read as it is
+            written (``0.1`` is 1/10); one that is no short decimal, such as
+            ``1/3``, is refused, as in the other verbs.
         span : int or Fraction, optional
             The number of measures; the constructor's rule applies.
             Default is 1.
@@ -498,7 +500,7 @@ class RhythmTree(Tree):
         -------
         RhythmTree
         """
-        ratios = tuple(Fraction(r) for r in ratios)
+        ratios = tuple(cls._as_fraction(r, 'ratio') for r in ratios)
         S = ratios_to_subdivs(ratios)
         meas = Meas(sum(abs(r) for r in ratios))
         return cls(span = span, meas = meas, subdivisions = S)
@@ -1718,7 +1720,7 @@ class RhythmTree(Tree):
         """
         if isinstance(value, Meas):
             return value.to_fraction()
-        if isinstance(value, float):
+        if isinstance(value, float) and isfinite(value):
             # decimal-exact, not the binary expansion of the float
             exact = Fraction(str(value))
             if exact.denominator > RhythmTree._MAX_FLOAT_DENOMINATOR:
@@ -1739,7 +1741,7 @@ class RhythmTree(Tree):
             return exact
         try:
             return Fraction(value)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, ArithmeticError) as exc:
             raise ValueError(f"{what} must be a rational value; got "
                              f"{value!r}") from exc
 

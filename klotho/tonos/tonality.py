@@ -359,6 +359,24 @@ class Tonality:
             return None
         return _LETTERS.index(letter)
 
+    def _root_letter(self, symbol):
+        """The letter (0 = C) that *symbol*'s root is written with, or None.
+
+        In ``X/Y`` the letters count from Y's own letter, found the same way:
+        ``bIII`` of C is an E however its pitch is named, so ``V7/bIII`` is a
+        B and not an A. Where Y has no letter by degree (an explicit chord,
+        a shelf that is not heptatonic), its pitch name is used.
+        """
+        head, slash, rest = symbol.partition('/')
+        local = self._split_slash(symbol)[1]
+        if head not in local._chords:
+            shelf, degree, _ = local._parser(head)
+            if len(local._shelves[shelf](local._tonic).degrees) == 7:
+                base = (self._root_letter(rest) if slash
+                        else self._letter_index())
+                return None if base is None else (base + degree) % 7
+        return self.rooted(self.root_of(symbol))._letter_index()
+
     @staticmethod
     def _spell_pitch(pitch, letter):
         """Name *pitch* using *letter*, choosing the accidental that fits."""
@@ -382,7 +400,9 @@ class Tonality:
 
         The chord-root letter comes from the tonic letter plus the
         symbol's degree; chord tones advance letters by their stencil
-        steps — so a ``bIII`` of C spells E♭, not D♯, in any tuning.
+        steps — so a ``bIII`` of C spells E♭, not D♯, in any tuning. An
+        applied chord counts from the chord it is applied to: ``V7/bIII``
+        of C is B♭ D F A♭.
         Falls back to Klotho's default (sharp) names whenever letter
         arithmetic doesn't apply (explicit chords, non-heptatonic
         shelves, unnamed tonics).
@@ -405,10 +425,9 @@ class Tonality:
         planted = source(shelf_scale[degree])
         if len(shelf_scale.degrees) != 7 or len(planted.degrees) != 7:
             return fallback
-        base = local._letter_index()   # for X/Y, letters count from Y's root
-        if base is None:
+        root_letter = self._root_letter(symbol)
+        if root_letter is None:
             return fallback
-        root_letter = (base + degree) % 7
 
         names = []
         for tone, step in zip(voicing, stencil):

@@ -104,7 +104,7 @@ def ratio_from_monzo(monzo: Union[List[int], sp.Matrix], primes: List[int]) -> F
     Parameters
     ----------
     monzo : List[int] or sympy.Matrix
-        Vector of prime exponents.
+        Vector of prime exponents, one for each prime.
     primes : List[int]
         Ordered list of prime numbers defining the basis.
 
@@ -112,6 +112,12 @@ def ratio_from_monzo(monzo: Union[List[int], sp.Matrix], primes: List[int]) -> F
     -------
     Fraction
         The ratio represented by the monzo.
+
+    Raises
+    ------
+    ValueError
+        If there is not one exponent for each prime, or an exponent is not a
+        whole number.
 
     Examples
     --------
@@ -121,13 +127,12 @@ def ratio_from_monzo(monzo: Union[List[int], sp.Matrix], primes: List[int]) -> F
     >>> ratio_from_monzo([-2, 0, 1], [2, 3, 5])
     Fraction(5, 4)
     """
-    if isinstance(monzo, sp.Matrix):
-        monzo = [int(v) for v in monzo]
+    primes = list(primes)
+    monzo = _one_exponent_each(monzo, primes, 'monzo', 'prime')
     
     numerator = 1
     denominator = 1
     for exp, prime in zip(monzo, primes):
-        exp = int(exp)
         if exp > 0:
             numerator *= prime ** exp
         elif exp < 0:
@@ -271,6 +276,18 @@ def _whole_coords(coords, name) -> List[int]:
     return [int(v) for v in coords]
 
 
+def _one_exponent_each(coords, basis, name, member) -> List[int]:
+    """*coords* as ints, refused unless there is one for each of *basis*."""
+    coords = list(coords)
+    if len(coords) != len(basis):
+        raise ValueError(
+            f"{name} needs one exponent for each {member}: got {len(coords)} "
+            f"exponents {coords} for {len(basis)} {member}s. Write 0 for a "
+            f"{member} that is not used."
+        )
+    return _whole_coords(coords, name)
+
+
 def _whole_product(matrix, coords, name, matrix_name) -> List[int]:
     """``matrix * coords`` as ints, or a refusal that says which is at fault."""
     coords = list(coords)
@@ -406,12 +423,18 @@ def ratio_from_generator_coords(
     generators : List[Fraction-like]
         The generator ratios defining the basis.
     gen_coords : List[int] or sympy.Matrix
-        Generator exponent vector.
+        Generator exponent vector, one exponent for each generator.
 
     Returns
     -------
     Fraction
         The ratio represented by the coordinates.
+
+    Raises
+    ------
+    ValueError
+        If there is not one exponent for each generator, or an exponent is
+        not a whole number.
 
     Examples
     --------
@@ -421,12 +444,11 @@ def ratio_from_generator_coords(
     """
     generators = [Fraction(g) for g in generators]
     
-    if isinstance(gen_coords, sp.Matrix):
-        gen_coords = [int(v) for v in gen_coords]
+    gen_coords = _one_exponent_each(
+        gen_coords, generators, 'gen_coords', 'generator')
     
     result = Fraction(1, 1)
     for g, e in zip(generators, gen_coords):
-        e = int(e)
         if e != 0:
             result *= g ** e
     

@@ -290,7 +290,7 @@ class Operations:
         S : set
             The input set.
         modulus : int
-            The modulus for congruence testing.
+            The modulus for congruence testing. Zero is refused.
         residue : int
             The residue class to match; ``-2`` and ``2`` name the same class
             modulo 4.
@@ -306,6 +306,9 @@ class Operations:
         >>> Operations.congruent(numbers, 3, 1)  # Numbers ≡ 1 (mod 3)
         {1, 4, 7}
         """
+        if modulus == 0:
+            raise ValueError("congruent needs a modulus other than zero: "
+                             "there are no residue classes modulo 0.")
         return {s for s in S if s % modulus == residue % modulus}
 
     @staticmethod
@@ -535,9 +538,9 @@ class Sieve:
         Returns
         -------
         set
-            All integers from 0 to N that are not in the sieve.
+            All integers from 0 to N, N included, that are not in the sieve.
         """
-        return Operations.complement(self.__S, self.__N)
+        return Operations.complement(self.__S, self.__N + 1)
     
     @N.setter
     def N(self, N: int):
