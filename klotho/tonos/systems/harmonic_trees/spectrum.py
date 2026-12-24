@@ -97,6 +97,7 @@ class Spectrum():
         for node in self._ht.nodes:
             harmonic = self._ht[node]['harmonic']
             pitch = Pitch.from_freq(self._fundamental.freq * harmonic, harmonic)
+            pitch._exact = float(self._fundamental._exact * harmonic)
 
             if node in self._ht.leaf_nodes:
                 df_data.append({
@@ -136,15 +137,7 @@ class Spectrum():
         if target.partial not in partials:
             raise ValueError(f"Target partial {target.partial} must be in the list of partials")
             
-        fund_pc, fund_oct, fund_cents = partial_to_fundamental(
-            target.pitchclass, 
-            target.octave, 
-            target.partial, 
-            target.cents_offset
-        )
-        fundamental = Pitch(fund_pc, fund_oct, fund_cents)
-        
-        return cls(fundamental, partials)
+        return cls(target.virtual_fundamental, partials)
 
     def pivot(self, source_partial: Union[int, float], target_partial: Union[int, float]) -> 'Spectrum':
         """

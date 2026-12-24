@@ -28,8 +28,9 @@ _PITCH_STRING = re.compile(
 # of the arithmetic would decide whether a note reached by two routes equals
 # itself. Counted from A4, every tempered note sits exactly on a step. Written
 # cents of up to six decimals cannot fall half-way (that takes seven), and
-# just ratios do so only by accident. A step is wide enough for the four
-# decimals ``freq`` has: ``Pitch.from_freq(p.freq) == p`` for a named pitch.
+# just ratios do so only by accident. From C2 up a step is also wider than the
+# rounding of ``freq``, so that ``Pitch.from_freq(p.freq) == p`` for a pitch
+# written with cents; below that the four decimals can miss it.
 _KEY_STEPS_PER_CENT = 64
 
 
@@ -295,14 +296,17 @@ class Pitch:
     @property
     def virtual_fundamental(self):
         """Pitch : The implied fundamental derived from this pitch's partial number."""
-        return Pitch(*partial_to_fundamental(self.pitchclass, self.octave, self.partial, self.cents_offset))
+        p = Pitch(*partial_to_fundamental(self.pitchclass, self.octave, self.partial, self.cents_offset))
+        p._exact = float(self._exact * -self.partial if self.partial < 0
+                         else self._exact / self.partial)
+        return p
     
     def _key(self):
         # One key for ==, ordering and hash: equal pitches must hash equal,
         # and only an exact key (not a tolerance) makes == an equivalence
         # relation that a hash can agree with. Partial and spelling do not
         # take part: the same sounding frequency is the same pitch.
-        if self._exact <= 0:
+        if not self._exact > 0:             # silence, or not a number
             return -math.inf
         return round(1200 * _KEY_STEPS_PER_CENT * math.log2(self._exact / A4_Hz))
 

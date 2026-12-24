@@ -202,3 +202,9 @@ def test_any_sequence_of_good_weights_will_do(wrap):
     assert measure_ratios(wrap((1, 2, -1))) == (F(1, 4), F(1, 2), F(-1, 4))
     assert sum_proportions(wrap((1, 2, -1))) == 4
     assert measure_ratios(subdivs=wrap((1, 1))) == (F(1, 2),) * 2
+
+
+def test_a_numpy_number_is_refused_by_name_and_not_by_python():
+    with pytest.raises((TypeError, ValueError)) as said:
+        A.measure_ratios(np.array(3))
+    assert '0-d' not in str(said.value)

@@ -79,3 +79,11 @@ def test_equal_values_hash_equal(meas, other):
 def test_reduced_is_exact(meas, lowest):
     r = meas.reduced()
     assert (r.numerator, r.denominator) == lowest
+
+
+@pytest.mark.parametrize('written', ['-4/-4', Meas(-4, -4)])
+def test_two_minus_signs_are_a_plain_signature(written):
+    from klotho.chronos import TemporalUnit, RhythmTree
+    ut = TemporalUnit(tempus=written, prolatio=(1, 1), bpm=60)
+    assert [e.start for e in ut] == [0, 2] and ut.duration == 4
+    assert str(ut.tempus) == '4/4' == str(RhythmTree(meas=written, subdivisions=(1,)).meas)

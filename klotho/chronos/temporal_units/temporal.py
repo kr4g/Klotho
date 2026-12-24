@@ -1820,9 +1820,8 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         if k < 0:
             raise ValueError(
                 f"cannot scale a TemporalUnit by a negative factor ({k}) -- "
-                "a negative measure has no meaning, and the constructor "
-                "absolutizes the tempus, so the sign would silently vanish "
-                "and `ut * -1` would read back as `ut * 1`."
+                "a negative measure has no meaning. Silence is written in "
+                "the proportions."
             )
 
         # factor = k x span as one exact Fraction, then applied to the

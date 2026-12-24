@@ -147,3 +147,24 @@ def test_a_group_given_by_name_outranks_the_family_of_the_instrument(per_note):
 def test_fields_that_are_neither_values_nor_names_are_refused_by_name(name, nonsense):
     with pytest.raises(TypeError, match=f'{name} must be a dict of values or a list of names'):
         UC(prolatio=(1,), **{name: nonsense})
+
+
+def _tree_with_groups():
+    tree = Tree(1, ((1, (1, 1)), 1))
+    a, c = tree.successors(tree.root)
+    tree.set_node_data(a, group='A')
+    tree.set_node_data(c, group='C')
+    return tree
+
+
+@pytest.mark.parametrize('per_note', [False, True])
+@pytest.mark.parametrize('kw', [{}, {'mfields': {'group': 'solo'}}], ids=['', 'and a default group'])
+def test_the_groups_a_tree_brings_outrank_the_family_of_the_instrument(per_note, kw):
+    one = Ensemble(families={'a': ['kl_tri']}).family['a']['kl_tri']
+    uc = UC.from_tree(_tree_with_groups(), inst=Pattern([one]) if per_note else one, **kw)
+    assert _m(uc, 'group') == ['A', 'A', 'C']
+
+
+def test_naming_the_group_field_without_a_value_does_not_hide_the_family():
+    one = Ensemble(families={'a': ['kl_tri']}).family['a']['kl_tri']
+    assert _m(UC(prolatio=(1, 1), inst=one, mfields=['group']), 'group') == ['a', 'a']

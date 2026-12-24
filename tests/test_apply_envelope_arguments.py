@@ -31,6 +31,7 @@ def test_several_fields_in_a_list_or_a_tuple(fields):
     (LINE, None, TypeError, 'pfields must be a name'),
     (LINE, ['amp', 3], TypeError, 'pfields must be a name'),
     (LINE, [], ValueError, 'at least one pfield'),
+    (LINE, {'amp', 'pan'}, TypeError, 'pfields must be a name'),      # a set has no order
 ])
 def test_the_wrong_argument_is_named_and_nothing_is_written(envelope, fields, kind, message, control):
     uc = _uc()

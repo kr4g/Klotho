@@ -46,3 +46,27 @@ def test_splitting_a_routed_note_keeps_its_slur_whole():
     uc.apply_slur(node=uc._rt.root)
     uc.subdivide(uc._rt.leaf_nodes[0], (1, 1))
     assert _slurs(uc) == [tuple(uc._rt.leaf_nodes)]
+
+
+def test_moving_every_note_to_one_track_keeps_the_slur():
+    for move in (lambda uc: uc.set_mfields(uc.leaves, group='perc'), _move_in_a_batch):
+        uc = UC(tempus='4/4', prolatio=(1, 1, 1))
+        uc.apply_slur(node=uc._rt.root)
+        move(uc)
+        assert _slurs(uc) == [tuple(uc._rt.leaf_nodes)]
+
+
+def _move_in_a_batch(uc):
+    with uc._rt.batch_writes():
+        for n in uc._rt.leaf_nodes:
+            uc._rt.set_mfields(n, group='perc')
+
+
+def test_a_batch_that_leaves_two_tracks_cuts_once_at_the_end():
+    uc = UC(tempus='4/4', prolatio=(1, 1, 1, 1))
+    a, b, c, d = uc._rt.leaf_nodes
+    uc.apply_slur(node=uc._rt.root)
+    with uc._rt.batch_writes():
+        uc._rt.set_mfields(c, group='perc')
+        uc._rt.set_mfields(d, group='perc')
+    assert _slurs(uc) == [(a, b), (c, d)]

@@ -59,6 +59,7 @@ def test_every_kind_of_dominant_is_swapped(dominant):
     assert approach(['I'], 1.0, with_=(dominant,), tritone=1.0, rng=1) == ['bII7/I', 'I']
 
 
-@pytest.mark.parametrize('other', ['Vmaj7', 'VM7', 'Vm7', 'Vdim', 'Vo7', 'Vø7', 'v7', 'bV7', 'IV7'])
+@pytest.mark.parametrize('other', ['Vmaj7', 'VM7', 'Vm7', 'Vdim', 'Vo7', 'Vø7', 'v7', 'bV7', 'IV7',
+                                   'V+maj7', 'V+M7', 'V-7', 'VΔ7', 'V^7', 'Vh7'])
 def test_a_chord_on_the_fifth_degree_that_is_no_dominant_is_kept(other):
     assert approach(['I'], 1.0, with_=(other,), tritone=1.0, rng=1) == [f'{other}/I', 'I']

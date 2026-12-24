@@ -176,3 +176,11 @@ def test_the_level_converters_look_at_the_unit():
         dbamp(amplitude(0.5))
     with pytest.raises(TypeError, match='ampdb converts amplitude; got frequency'):
         ampdb(frequency(440))
+
+
+def test_the_output_of_a_frequency_times_a_ratio_is_checked_too():
+    with pytest.raises(TypeError, match='multiply cannot combine frequency'):
+        np.multiply(frequency(440.), ratio('3/2'), out=cent(0.))
+    target = frequency(0.)
+    np.multiply(frequency(440.), ratio('3/2'), out=target)
+    assert float(target) == 660

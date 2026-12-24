@@ -1,7 +1,7 @@
 """A rule on a passage, a value on one note of it, and copies of the unit.
 
 Docket: CAND-164 (a note's own value lost to a rule above it), RETRO-17
-(scaling before the first read), LAYER-23 (a deep copy served the source's
+(open: scaling before the first read), LAYER-23 (a deep copy served the source's
 event table), RETRO-9 (``uc.pt.group`` out of date).
 """
 
@@ -45,15 +45,28 @@ def test_a_rule_below_a_rule_wins_for_its_notes():
     assert _amps(uc) == [2, 2, 1]
 
 
-@pytest.mark.parametrize('scale', [
+SCALES = pytest.mark.parametrize('scale', [
     lambda uc: uc * F(2), lambda uc: uc / F(2),
     lambda uc: modulate_tempo(uc, '1/4', 120), lambda uc: modulate_tempus(uc, 1, '3/4'),
 ], ids=['times', 'divided', 'tempo', 'tempus'])
-def test_scaling_keeps_the_draws_whether_or_not_anyone_listened(scale):
+
+
+@SCALES
+def test_scaling_keeps_the_draws_that_were_heard(scale):
     uc = UC(prolatio=(1, 1, 1), pfields={'amp': Bind(random.random)})
-    scaled = scale(uc)
-    assert _amps(scaled) == _amps(uc)
-    assert _amps(uc.copy()) != _amps(uc)                 # a copy is a new performance
+    heard = _amps(uc)
+    assert _amps(scale(uc)) == heard
+    assert _amps(uc.copy()) != heard                     # a copy is a new performance
+
+
+@SCALES
+def test_scaling_does_not_run_a_rule_that_is_waiting_for_its_field(scale):
+    uc = UC(prolatio=(1, 1), pfields={'freq': Bind.mfield('chord', map=lambda v: v * 2)})
+    slow = scale(uc)
+    for u in (uc, slow):
+        u.set_mfields(u._rt.root, chord=200)
+        u.set_mfields(u._rt.leaf_nodes[1], chord=300)
+        assert [e.pfields['freq'] for e in u] == [400, 600]
 
 
 @pytest.mark.parametrize('cls', [UT, UC])

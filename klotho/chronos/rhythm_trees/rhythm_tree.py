@@ -224,7 +224,8 @@ def _check_meas(meas, name):
             f"write {name}='{abs(checked)}' and make the proportions "
             f"negative, or one rest: (-1,)."
         )
-    return checked
+    # -4/-4 is 4/4 written oddly; kept as it stands, its beat ran backwards.
+    return abs(checked)
 
 
 def _refuse_span(span, problem):
