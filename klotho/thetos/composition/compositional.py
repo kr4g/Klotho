@@ -1437,7 +1437,7 @@ class Parametron(Chronon):
         bind_keys = self._bind_key_set()
         pt = self._pt
         nid = self._node_id
-        for k in pt.pfield_names:
+        for k in pt.pfields:
             v = pt.get_pfield(nid, k)
             if bind_keys is None or k in bind_keys:
                 v = self._resolve_bind(k, v)
@@ -1471,7 +1471,7 @@ class Parametron(Chronon):
         return {k: self._resolve_bind(k, pt.get_mfield(nid, k))
                 if (bind_keys is None or k in bind_keys)
                 else pt.get_mfield(nid, k)
-                for k in pt.mfield_names}
+                for k in pt.mfields}
 
     def _resolve_instrument(self):
         return self._pt.get_instrument(self._node_id)
@@ -1620,7 +1620,7 @@ class UCNodeHandle(UTNodeHandle):
         """dict : Effective pfield values at this node (inherited + overrides)."""
         return {
             key: self._owner.get_pfield(self.id, key)
-            for key in self._owner._rt.pfield_names
+            for key in self._owner._rt.pfields
         }
 
     @property
@@ -1628,7 +1628,7 @@ class UCNodeHandle(UTNodeHandle):
         """dict : Effective mfield values at this node (inherited + overrides)."""
         return {
             key: self._owner.get_mfield(self.id, key)
-            for key in self._owner._rt.mfield_names
+            for key in self._owner._rt.mfields
         }
 
     @property
@@ -2329,7 +2329,7 @@ class CompositionalUnit(TemporalUnit):
         effective = _resolve_kit_member(inst, self._rt, node_id) if inst is not None else inst
         inst_pfields = effective.pfields if (effective is not None and hasattr(effective, "pfields")) else {}
         pfields = {}
-        for key in self._rt.pfield_names:
+        for key in self._rt.pfields:
             value = self._rt.get_pfield(node_id, key)
             if value is None and key in inst_pfields:
                 value = inst_pfields[key]
@@ -2337,7 +2337,7 @@ class CompositionalUnit(TemporalUnit):
                 value = self._resolve_bound_value(node_id, key, value)
             pfields[key] = value
         mfields = {}
-        for key in self._rt.mfield_names:
+        for key in self._rt.mfields:
             value = self._rt.get_mfield(node_id, key)
             if isinstance(value, Bind) and (node_id, key) not in self._bind_active:
                 value = self._resolve_bound_value(node_id, key, value)
@@ -2477,8 +2477,8 @@ class CompositionalUnit(TemporalUnit):
         bind_keys = self._bind_field_keys()
         if not bind_keys:
             return
-        pfield_keys = bind_keys & self._rt.pfield_names
-        mfield_keys = bind_keys & self._rt.mfield_names
+        pfield_keys = [k for k in self._rt.pfields if k in bind_keys]
+        mfield_keys = [k for k in self._rt.mfields if k in bind_keys]
         for node in self._rt.nodes:
             for key in pfield_keys:
                 value = self._rt.get_pfield(node, key)

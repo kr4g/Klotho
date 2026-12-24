@@ -161,6 +161,7 @@ class ParameterLayer(TreeLayer):
         """
         self._pfields_frozen = None
         self._mfields_frozen = None
+        self._field_order = None
         self._mfield_storage_frozen = None
         self._storage_keys_frozen = None
 
@@ -173,6 +174,22 @@ class ParameterLayer(TreeLayer):
         cached = frozenset(self._pfields)
         self._pfields_frozen = cached
         return cached
+
+    def field_order(self):
+        """``(pfield names, mfield names)``, each sorted, memoized like the views.
+
+        Iterate over these wherever the ORDER can show: which field a random
+        draw goes to, and the key order of what is handed on. A set of
+        strings has another order in every Python process, so a seeded piece
+        gave amp, pan and freq each other's draws in the next session
+        (PARAM-1).
+        """
+        sizes = (len(self._pfields), len(self._mfields))
+        cached = getattr(self, '_field_order', None)
+        if cached is None or cached[0] != sizes:
+            cached = (sizes, (tuple(sorted(self._pfields)), tuple(sorted(self._mfields))))
+            self._field_order = cached
+        return cached[1]
 
     def mfields_frozen(self):
         """frozenset view of registered mfield names (see pfields_frozen)."""
@@ -818,12 +835,12 @@ class ParameterApiMixin:
     @property
     def pfields(self):
         """list of str : Registered parameter-field names, sorted."""
-        return sorted(self._param_layer._pfields)
+        return list(self._param_layer.field_order()[0])
 
     @property
     def mfields(self):
         """list of str : Registered meta-field names, sorted."""
-        return sorted(self._param_layer._mfields)
+        return list(self._param_layer.field_order()[1])
 
     @property
     def pfield_names(self):
