@@ -5132,33 +5132,38 @@ class CompositionalUnit(TemporalUnit):
         """
         super().make_sounding(node)
 
-    def subdivide(self, node: int, S) -> None:
+    def subdivide(self, node, S) -> None:
         """
-        Subdivide a leaf node with structure (D, S), syncing PT, cascading
-        values, and healing slurs/control envelopes.
+        Subdivide one or more leaf nodes, handing each note's values to the
+        notes it becomes and healing slurs and envelopes.
 
         Parameters
         ----------
-        node : int
-            The leaf node to subdivide.
+        node : int, node handle, selector, or iterable of these
+            The leaf or leaves to subdivide, each by the same *S*.
         S : tuple
             Valid subdivisions tuple (integers or nested (D, S) tuples).
 
         Raises
         ------
         ValueError
-            If the node is not found or is not a leaf.
+            If a node is not found or is not a leaf. Nothing is changed.
         """
+        nodes = self._coerce_node_targets(node)
         # items() returns EFFECTIVE values, so this copy materializes whatever
         # the node inherited as a raw override on each new child. Harmless for
-        # a plain value -- the child would have inherited the same thing -- but
+        # a plain value -- a later write above clears it again (AUD-47) -- but
         # fatal for a Bind: a raw Bind on a leaf makes that leaf its own read
         # set, so Bind.index collapses to 0 of 1. Binds inherit; do not copy.
-        parent_data = self._rt.items(node)
-        pfields = {k: v for k, v in parent_data.items()
-                   if k in self._rt.pfield_names and not isinstance(v, Bind)}
-        mfields = {k: v for k, v in parent_data.items()
-                   if k in self._rt.mfield_names and not isinstance(v, Bind)}
+        held = {}
+        for n in nodes:
+            if n not in self._rt:
+                continue                # refused by name just below
+            data = self._rt.items(n)
+            held[n] = tuple(
+                {k: v for k, v in data.items()
+                 if k in names and not isinstance(v, Bind)}
+                for names in (self._rt.pfield_names, self._rt.mfield_names))
 
         # The tree's own leaf-surface seam absorbs the new leaves into every
         # span the ex-leaf anchored, so this verb no longer heals anything
@@ -5166,14 +5171,14 @@ class CompositionalUnit(TemporalUnit):
         # pfield copy below is done, or the copy would overwrite the values
         # the rebake just wrote.
         with self._deferred_envelope_rebakes():
-            self._rt.subdivide(node, S)
+            self._rt.subdivide(nodes if len(nodes) > 1 else nodes[0], S)
             self._invalidate_timing_cache()
-            new_children = list(self._rt.successors(node))
-            for child in new_children:
-                if pfields:
-                    self._rt.set_pfields(child, **pfields)
-                if mfields:
-                    self._rt.set_mfields(child, **mfields)
+            for n, (pfields, mfields) in held.items():
+                for child in list(self._rt.successors(n)):
+                    if pfields:
+                        self._rt.set_pfields(child, **pfields)
+                    if mfields:
+                        self._rt.set_mfields(child, **mfields)
 
     def graft_subtree(self, node: int, subtree, mode: str = 'replace'):
         """Graft *subtree* at a leaf, healing slurs and control envelopes.
@@ -5183,6 +5188,7 @@ class CompositionalUnit(TemporalUnit):
         exactly as :meth:`subdivide` does. Without it the two ways of adding
         structure agree about parameters but not about slurs.
         """
+        node = self._coerce_singleton_node_target(node, 'graft_subtree')
         with self._deferred_envelope_rebakes():
             result = self._rt.graft_subtree(node, subtree, mode)
             self._invalidate_timing_cache()
@@ -5190,6 +5196,7 @@ class CompositionalUnit(TemporalUnit):
 
     def add_child(self, parent, **attr):
         """Add a child node (``label`` is coerced to ``proportion``); see :meth:`Tree.add_child`."""
+        parent = self._coerce_singleton_node_target(parent, 'add_child')
         if 'label' in attr and 'proportion' not in attr:
             attr = dict(attr)
             attr['proportion'] = attr.pop('label')
@@ -5204,6 +5211,7 @@ class CompositionalUnit(TemporalUnit):
         with a bare root (see
         :meth:`~klotho.chronos.rhythm_trees.RhythmTree.prune`).
         """
+        node = self._coerce_singleton_node_target(node, 'prune')
         # The refusal has to come BEFORE the invalidations below, which
         # write: refused after them, the call still dropped the slurs and
         # envelopes on ``node`` and wiped its memoized Bind draws, so the
@@ -5224,6 +5232,7 @@ class CompositionalUnit(TemporalUnit):
         only child (see
         :meth:`~klotho.chronos.rhythm_trees.RhythmTree.remove_subtree`).
         """
+        node = self._coerce_singleton_node_target(node, 'remove_subtree')
         # Before the invalidations, for the reason given in :meth:`prune`.
         self._rt._refuse_stripping_the_root('remove_subtree', node)
         removed_set = {node} | set(self._rt.descendants(node))
@@ -5460,15 +5469,18 @@ class CompositionalUnit(TemporalUnit):
 
     def get_instrument(self, node: int):
         """Resolved instrument for node (nearest ancestor with instrument)."""
+        node = self._coerce_singleton_node_target(node, 'get_instrument')
         return self._rt.get_instrument(node)
 
     def get_pfield(self, node: int, key: str, default=None):
         """Parameter field value for node (PT only, no instrument fallback)."""
+        node = self._coerce_singleton_node_target(node, 'get_pfield')
         value = self._resolve_bound_value(node, key, self._rt.get_pfield(node, key))
         return default if value is None else value
 
     def get_mfield(self, node: int, key: str, default=None):
         """Meta field value for node."""
+        node = self._coerce_singleton_node_target(node, 'get_mfield')
         value = self._resolve_bound_value(node, key, self._rt.get_mfield(node, key))
         return default if value is None else value
 
@@ -5489,6 +5501,7 @@ class CompositionalUnit(TemporalUnit):
             self._envelope_writes.clear()
             self._invalidate_bind_memo()
         else:
+            node = self._coerce_singleton_node_target(node, 'clear_parameters')
             affected_nodes = {node} | set(self._rt.descendants(node))
             affected_leaves = {n for n in affected_nodes if n in self._rt.leaf_nodes}
             self._split_slurs_for_rests(affected_leaves)
@@ -5532,6 +5545,7 @@ class CompositionalUnit(TemporalUnit):
         CompositionalUnit
             A new CompositionalUnit containing the subtree
         """
+        node = self._coerce_singleton_node_target(node, 'from_subtree')
         rt_subtree = self._rt.subtree(node, renumber=True)
         new_cu = self.__class__.from_rt(rt_subtree, beat=self.beat, bpm=self.bpm, pfields=None)
         original_subtree_nodes = [node] + list(self._rt.descendants(node))
