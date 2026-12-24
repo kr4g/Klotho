@@ -1706,7 +1706,7 @@ def convert_score_to_sc_events(score, start_time=None, solo=None,
     from klotho.chronos.temporal_units.temporal import _reoffset
     from klotho.thetos.instruments.base import reset_kit_rotations
     from klotho.utils.playback.supersonic.mixer_lowering import (
-        hush_for_solo, mixer_curves,
+        hush_for_solo, mixer_curves, point_out_idle_tracks,
     )
 
     # Family round-robin counters (loose-Event lowering) restart per
@@ -1736,6 +1736,7 @@ def convert_score_to_sc_events(score, start_time=None, solo=None,
                 uc_events, uc_ctrl = _lower_score_uc(uc, item.track)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
+        point_out_idle_tracks(score, all_events)
         all_events = hush_for_solo(score, all_events, solo)
         mixer_curves(score, all_events, control_descriptors, pre_shift)
     finally:
@@ -1902,7 +1903,9 @@ def convert_score_to_sc_animation_events(score) -> dict:
     """
     from klotho.chronos.temporal_units.temporal import _reoffset
     from klotho.utils.playback.supersonic.engine import serialize_control_data
-    from klotho.utils.playback.supersonic.mixer_lowering import mixer_curves
+    from klotho.utils.playback.supersonic.mixer_lowering import (
+        mixer_curves, point_out_idle_tracks,
+    )
     from klotho.thetos.instruments.base import reset_kit_rotations
 
     # Same reset as convert_score_to_sc_events: keeps play(score) and
@@ -1944,6 +1947,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
                 step_offset += len(uc._rt.leaf_nodes)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
+        point_out_idle_tracks(score, all_events)
         mixer_curves(score, all_events, control_descriptors, pre_shift)
     finally:
         if pre_shift:

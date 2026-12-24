@@ -41,6 +41,7 @@ from klotho.thetos.composition.mixer import (
     iter_effects,
     iter_sections,
     needs_strip,
+    warn_misspelt_effects,
 )
 from klotho.thetos.instruments.base import Effect
 from klotho.thetos.instruments._shared import (
@@ -852,6 +853,8 @@ class Score:
                 f"mute, sends, out, notes and Parallel work on stereo tracks "
                 f"only so far. Set levels on the notes, or leave speakers= "
                 f"off.")
+        if inserts is not None:         # a chain carried over was looked at
+            warn_misspelt_effects(incoming, name)
         checked = incoming
 
         # Release the uids this track owned and no longer carries, so a

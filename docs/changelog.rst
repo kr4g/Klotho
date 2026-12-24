@@ -8,7 +8,12 @@ Unreleased
   ``pan``, ``width``, ``pan_law``, ``mute``, ``sends``, ``out`` and ``notes``;
   ``Parallel`` runs effects side by side; every number may be a curve, laid
   over named items with ``over``. New effects ``kl_duck`` and ``kl_comp`` can
-  listen to another track. ``play(score, solo='lead')`` plays tracks alone
+  listen to another track. ``play(score, solo='lead')`` plays tracks alone.
+  Levels and frequencies take typed units such as ``decibel(-6)`` and
+  ``midi(69)``; a unit that does not fit is refused by name
+* Playing or writing a ``Score`` warns about declared tracks with no notes that
+  nothing else uses, and ``Score.track`` warns about an effect or an effect
+  setting Klotho does not know, naming the closest one
 * ``klotho.render(obj, 'piece.wav', stems=True)`` writes the mix and one file
   for each track without a browser, through a local ``scsynth``
 * **Changed:** control envelopes longer than 15.4 seconds inside one unit move

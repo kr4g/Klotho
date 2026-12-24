@@ -45,6 +45,7 @@ from klotho.thetos.composition.mixer import (
     iter_sections,
     knob,
     needs_strip,
+    warn_idle_tracks,
 )
 from klotho.thetos.instruments._shared import load_ss_manifest, setting_kind
 
@@ -356,6 +357,13 @@ def _samples(over, dur, setting, what):
 def _group_of(event, tracks):
     g = event.get("group") or "default"
     return g if g in tracks else "main"
+
+
+def point_out_idle_tracks(score, events):
+    """Warn about tracks with no notes that nothing else uses either."""
+    playing = {item.track or "main" for item in score.items()}
+    playing |= {_group_of(e, score._tracks) for e in events}
+    warn_idle_tracks(score._tracks, playing)
 
 
 def _desk_targets(score):

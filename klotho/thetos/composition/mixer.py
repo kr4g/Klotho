@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import math
+import warnings
 from difflib import get_close_matches
 from uuid import uuid4
 
@@ -502,6 +503,79 @@ def _sends(name, value):
 
 
 # ---------------------------------------------------------------------------
+# Likely slips, pointed out and never refused
+# ---------------------------------------------------------------------------
+
+def _warn(message):
+    from klotho.thetos.composition.compositional import (
+        _klotho_caller_stacklevel,
+    )
+    warnings.warn(message, UserWarning,
+                  stacklevel=_klotho_caller_stacklevel())
+
+
+def _did_you_mean(name, known, cutoff=0.6):
+    # A track may be called 3.
+    close = isinstance(name, str) and get_close_matches(
+        name, [k for k in known if isinstance(k, str)], 1, cutoff)
+    return f" Did you mean {close[0]!r}?" if close else ""
+
+
+def warn_misspelt_effects(chain, track):
+    """Point out effects and settings of a chain the engine does not have.
+
+    A warning, because the engine ignores such a setting and a score that
+    holds one plays; and an unknown effect may still be registered later.
+    """
+    manifest = load_ss_manifest()
+    for fx in iter_effects(chain):
+        name = getattr(fx, 'defName', None)
+        # SuperSonic fetches the effects that come with it by name.
+        if not isinstance(name, str) or name.startswith('sonic-pi-'):
+            continue
+        controls = manifest.get(name)
+        if controls is None:
+            effects = [n for n, c in manifest.items()
+                       if 'inBus' in c and not n.startswith('__')]
+            _warn(f"Klotho has no effect named {name!r}, and track {track!r} "
+                  f"is silent in the browser without it."
+                  f"{_did_you_mean(name, effects)} (An effect of your own "
+                  f"has to be registered before you play.)")
+            continue
+        able = [c for c in controls if not c.endswith('Bus')]
+        for k in fx.pfields:
+            # A curve on a setting that is not there is refused when played.
+            if k in controls or is_moving(fx.pfields[k]):
+                continue
+            hint = _did_you_mean(k, able, 0.5)
+            _warn(f"effect {name!r} on track {track!r} has no setting {k!r}, "
+                  f"so it is ignored.{hint}"
+                  + ("" if hint else f" It has: {', '.join(able)}."))
+
+
+def warn_idle_tracks(tracks, playing):
+    """Point out declared tracks that nothing reaches.
+
+    *playing* are the tracks with music on them. A track others go out to,
+    send to or listen to is in use, whatever feeds those.
+    """
+    used = {'main', *playing}
+    for rec in tracks.values():
+        mixer = rec.get('mixer') or {}
+        used.add(mixer.get('out', 'main'))
+        used.update(mixer.get('sends') or ())
+        used.update(getattr(fx, 'key', None)
+                    for fx in iter_effects(rec['inserts']))
+    idle = [n for n in tracks if n not in used]
+    if not playing or not idle:
+        return
+    busy = [n for n in tracks if n in used and n != 'main']
+    _warn(' '.join(
+        f"track {n!r} has no notes and nothing goes into it, so it is "
+        f"silent.{_did_you_mean(n, busy)}" for n in idle))
+
+
+# ---------------------------------------------------------------------------
 # The whole desk: names, loops, order, solo
 # ---------------------------------------------------------------------------
 
@@ -538,8 +612,7 @@ class Desk:
     def _need(self, target, who):
         if target == 'main' or target in self.names:
             return
-        close = get_close_matches(target, self.names, 1, 0.6)
-        hint = f" Did you mean {close[0]!r}?" if close else ""
+        hint = _did_you_mean(target, self.names)
         raise ValueError(f"{who} {target!r}, and there is no such track.{hint} "
                          f"Tracks: {', '.join(self.names)}.")
 

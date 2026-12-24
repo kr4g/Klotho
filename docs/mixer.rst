@@ -186,6 +186,8 @@ Good to know
 
 * **Order.** Declare tracks in any order; one may name another that comes later. A name that does not exist, or a loop
   (``a`` feeds ``b`` feeds ``a``), is refused when you play, with the loop written out.
+* **Slips.** ``score.track('leed', gain=0.5)`` makes a new track. When you play, a warning names every track that has no
+  notes and that nothing goes into. An effect or a setting Klotho does not know gets a warning where you write it.
 * **Where the sound goes.** Notes and incoming sound, then inserts, ``pre`` sends, ``gain``, ``width``, ``pan``, other
   sends, ``out``. ``mute`` silences the track and all its sends.
 * **Two ways to pan.** ``score.track('lead', pan=-1, pan_law='power')``. The normal law, ``'balance'``, turns the far
