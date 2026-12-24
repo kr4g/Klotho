@@ -282,8 +282,13 @@ class Parallel:
     >>> Parallel([drive, crush], mix=0.3)          # crossfade to a chain
     """
 
-    def __init__(self, branches, mix=None):
+    def __init__(self, branches, *more, mix=None):
         self._uid = uuid4().hex[:12]
+        if len(more) == 1 and mix is None and not _holds_sound(more[0]):
+            mix = more[0]
+        elif more:
+            raise TypeError("Parallel takes its branches in one list, in "
+                            "square brackets: Parallel([dry, (0.4, effect)])")
         if mix is not None:
             self.mix = knob(mix, 'Parallel mix', 0, 1)
             if any(isinstance(x, tuple) for x in _as_list(branches)):
@@ -339,6 +344,13 @@ class Parallel:
         if self.mix is not None:
             return f"Parallel({self.branches[1][1]!r}, mix=...)"
         return f"Parallel({[ch or dry for _, ch in self.branches]!r})"
+
+
+def _holds_sound(x):
+    """True for a branch, or anything with one inside."""
+    if isinstance(x, (list, tuple)):
+        return any(map(_holds_sound, x))
+    return x is dry or isinstance(x, (Effect, Parallel))
 
 
 def _as_list(x):
