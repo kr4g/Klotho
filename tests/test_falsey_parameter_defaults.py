@@ -3,7 +3,7 @@ import pytest
 from klotho.thetos import CompositionalUnit as UC
 
 
-@pytest.mark.parametrize("value", [0, False, [], (), ""])
+@pytest.mark.parametrize("value", [0, False, (), ""])
 def test_compositional_unit_get_pfield_preserves_falsey_values(value):
     uc = UC(tempus="4/4", prolatio=(1,))
     uc.set_pfields(uc._rt.root, freq=value)
@@ -12,7 +12,7 @@ def test_compositional_unit_get_pfield_preserves_falsey_values(value):
     assert uc.get_pfield(uc._rt.leaf_nodes[0], "freq", fallback) == value
 
 
-@pytest.mark.parametrize("value", [0, False, [], (), ""])
+@pytest.mark.parametrize("value", [0, False, (), ""])
 def test_parametron_get_pfield_preserves_falsey_values(value):
     uc = UC(tempus="4/4", prolatio=(1,))
     uc.set_pfields(uc._rt.root, freq=value)
@@ -41,7 +41,7 @@ def test_parametron_get_mfield_preserves_falsey_values(value):
     assert event.get_mfield("marker", fallback) == value
 
 
-@pytest.mark.parametrize("value", [0, False, [], (), ""])
+@pytest.mark.parametrize("value", [0, False, (), ""])
 def test_parameter_node_get_preserves_falsey_values(value):
     uc = UC(tempus="4/4", prolatio=(1,))
     uc.set_pfields(uc._rt.root, freq=value)

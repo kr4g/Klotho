@@ -1436,8 +1436,9 @@ def _unit_to_pfield(key, value):
 def _coerce_set_pfield_value(key, value):
     """Set-time normalization of a pfield value.
 
-    - NumPy scalars become Python scalars; NumPy arrays are rejected
-      (ambiguous: a tuple means a chord/poly value, a Pattern cycles).
+    - NumPy scalars become Python scalars; NumPy arrays and lists are
+      rejected (ambiguous: a tuple means a chord/poly value, a Pattern
+      cycles). A list was stored, and refused when it was played.
     - For the ``freq`` key: a pitch-name string becomes a :class:`Pitch`
       (parsed eagerly so typos fail at set time); a ``Chord``/``Voicing``
       becomes a tuple of its member Pitches (a chord); any other pitch
@@ -1457,9 +1458,10 @@ def _coerce_set_pfield_value(key, value):
         value = _unit_to_pfield(key, value)
     if isinstance(value, _np.generic):
         return value.item()
-    if isinstance(value, _np.ndarray):
+    if isinstance(value, (_np.ndarray, list)):
+        what = 'list' if isinstance(value, list) else 'numpy array'
         raise TypeError(
-            f"set_pfields got a numpy array for '{key}'; use a tuple for a "
+            f"set_pfields got a {what} for '{key}'; use a tuple for a "
             f"chord/poly value, or Pattern([...]) to cycle values across nodes"
         )
     if key == 'freq':

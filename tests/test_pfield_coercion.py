@@ -94,10 +94,9 @@ class TestSetTimeCoercion:
         uc.leaves.set_pfields(freq=lambda: 'D4')
         assert isinstance(uc.get_pfield(uc._rt.leaf_nodes[0], 'freq'), Pitch)
 
-    def test_list_passes_through_at_set_time(self):
-        uc = _uc()
-        uc.leaves.set_pfields(freq=[440.0, 550.0])
-        assert uc.get_pfield(uc._rt.leaf_nodes[0], 'freq') == [440.0, 550.0]
+    def test_list_is_refused_at_set_time(self):
+        with pytest.raises(TypeError, match='tuple for a chord'):
+            _uc().leaves.set_pfields(freq=[440.0, 550.0])
 
     def test_non_freq_string_untouched(self):
         uc = _uc()
@@ -145,7 +144,8 @@ class TestLoweringCoercion:
     def test_list_fails_validation_with_hint(self):
         from klotho.utils.playback._sc_validate import AssemblyValidationError
         uc = _uc()
-        uc.leaves.set_pfields(freq=[440.0, 550.0])
+        # through the tree, which stores what it is given
+        uc._rt.set_pfields(uc._rt.root, freq=[440.0, 550.0])
         with pytest.raises(AssemblyValidationError, match="tuple for a chord"):
             compositional_unit_to_sc_events(uc)
 
