@@ -91,22 +91,23 @@ class Unit:
         magnitudes = [x.magnitude if isinstance(x, Unit) else x
                       for x in inputs]
 
+        others = units[1:]
         scaled = _scaled_frequency(ufunc, inputs)
         if scaled is not None:
             kind = inputs[scaled]
             magnitudes[1 - scaled] = np.asarray(magnitudes[1 - scaled],
                                                 dtype=float)
-        else:
-            named = [kwargs.get('initial'), *(kwargs.get('out') or ())]
-            for other in units[1:] + [x for x in named if isinstance(x, Unit)]:
-                if not kind._same_kind(other):
-                    raise TypeError(
-                        f"{ufunc.__name__} cannot combine {kind.unit_type} "
-                        f"({kind}) with {other.unit_type} ({other}): the "
-                        f"numbers count different things. Convert one to the "
-                        f"unit of the other first, or take the plain numbers "
-                        f"with .magnitude."
-                    )
+            others = []
+        named = [kwargs.get('initial'), *(kwargs.get('out') or ())]
+        for other in others + [x for x in named if isinstance(x, Unit)]:
+            if not kind._same_kind(other):
+                raise TypeError(
+                    f"{ufunc.__name__} cannot combine {kind.unit_type} "
+                    f"({kind}) with {other.unit_type} ({other}): the "
+                    f"numbers count different things. Convert one to the "
+                    f"unit of the other first, or take the plain numbers "
+                    f"with .magnitude."
+                )
 
         out = kwargs.get('out')
         if out is not None:

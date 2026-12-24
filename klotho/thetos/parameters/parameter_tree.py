@@ -73,7 +73,7 @@ def _declared_pfield_groups(instrument, origin=None):
     select it (``_resolve_kit_member`` in ``compositional.py``), so every
     member is walked too, at any depth. Members come first, so that an error
     names the member that declared a name rather than the kit around it.
-    A str or int reference carries no pfields and yields nothing.
+    A str reference carries no pfields and yields nothing.
     """
     from ..instruments.base import Kit
     if origin is None:

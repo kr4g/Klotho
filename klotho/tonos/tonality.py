@@ -23,6 +23,8 @@ secondary dominants at arbitrary depth in any tonality.
 (``I ii V7 bIII viiø7 V7/V ...``) over just-intonation modal shelves.
 """
 
+import re
+
 from klotho.utils._rng import _coerce_rng
 from .pitch import Pitch
 from .scales import Scale
@@ -581,11 +583,17 @@ def tonicize(symbols, probability, dominant='V7', skip=('I', 'i'), rng=None):
     return out
 
 
+# A major seventh, or a third or fifth that makes the chord minor or
+# diminished; an augmented fifth in front (V+maj7) changes nothing.
+_NOT_DOMINANT = re.compile(r'\+?(maj|M|m|-|dim|o|°|ø|h|Δ|\^)')
+
+
 def _tritone_substitute(symbol):
     """The tritone substitute of an approach chord, or None if it is not a
     dominant: an unaltered upper-case V whose suffix leaves its major third
-    and minor seventh alone (``V``, ``V7``, ``V9``, ``V+7``, ``Valt``,
-    ``Vsus4``), so not ``Vmaj7``, ``Vm7``, ``Vdim`` or ``v7``.
+    and minor seventh alone (``V``, ``V7``, ``V9``, ``V+7``, ``Valt``) or
+    suspends the third (``Vsus4``), so not ``Vmaj7``, ``V+maj7``, ``Vm7``,
+    ``Vdim`` or ``v7``.
 
     An applied dominant keeps its slash part: ``V7/V`` gives ``bII7/V``.
     """
@@ -596,7 +604,7 @@ def _tritone_substitute(symbol):
         return None
     if accidental or case != 'U' or degree != 4:
         return None
-    if suffix.startswith(('maj', 'M', 'm', 'dim', 'o', '°', 'ø')):
+    if _NOT_DOMINANT.match(suffix):
         return None
     return 'bII7' + slash + rest
 

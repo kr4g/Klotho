@@ -72,7 +72,8 @@ def _refuses_a_tree(instead, check=None):
             if check is not None:
                 # Any sequence of weights will do, as in the RhythmTree
                 # constructor: a numpy array, a generator.
-                if not isinstance(seq, (tuple, list, str)) and isinstance(seq, Iterable):
+                if not isinstance(seq, (tuple, list, str)) and (
+                        isinstance(seq, Iterable) and getattr(seq, 'ndim', 1)):
                     seq = tuple(seq)
                     if args:
                         args = (seq, *args[1:])

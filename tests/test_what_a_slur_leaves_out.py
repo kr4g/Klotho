@@ -77,3 +77,24 @@ def test_a_plain_slur_says_nothing(mode):
         warnings.simplefilter('error')
         _slur(uc, mode)
     assert _slurs(uc) == [tuple(uc._rt.leaf_nodes)]
+
+
+def test_a_change_of_instrument_beside_a_rest_is_still_refused():
+    # tri, saw, rest: the two notes touch, so the rest is not the reason.
+    with pytest.raises(ValueError, match='instrument change'):
+        _slur(_uc((1, 1, -1), [(1, 'kl_saw')]), 'span')
+
+
+def test_one_note_each_is_named_as_the_reason():
+    uc = _uc((1, 1))
+    with pytest.warns(RuntimeWarning, match='is a single note') as said:
+        uc.apply_slur(node=uc._rt.leaf_nodes, mode='per_node')
+    assert len(said) == 2 and _slurs(uc) == []
+
+
+@pytest.mark.parametrize('door', [lambda uc: uc.leaves.apply_slur(), lambda uc: uc.root.apply_slur(),
+                                  lambda uc: uc.apply_slur(uc._rt.root)])
+def test_the_warning_points_at_the_line_that_asked(door):
+    with pytest.warns(RuntimeWarning, match='stay outside') as said:
+        door(_uc((1, -1, 1, 1)))
+    assert said[0].filename == __file__

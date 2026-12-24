@@ -362,3 +362,34 @@ def test_tonos17_a_plus_that_is_not_cents_is_refused(text):
     # would drop fifty cents without a word.
     with pytest.raises(ValueError):
         Pitch(text)
+
+
+def test_aud62_every_way_to_a_note_gives_the_same_note():
+    """Each route has its own arithmetic; all must compare by the exact pitch."""
+    from klotho.tonos import AbsolutePitchCollection, RelativePitchCollection, Tonality
+    from klotho.tonos.systems.harmonic_trees import Spectrum
+    names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
+    roots = [Pitch(n, o) for o in range(0, 7) for n in names]
+    ratios = [Fraction(5, 4), Fraction(3, 2), Fraction(7, 4), Fraction(11, 8), Fraction(81, 64)]
+    wrong = []
+    for root in roots:
+        want = [root.transpose(r) for r in ratios]
+        rooted = RelativePitchCollection(ratios).root(root)
+        if [rooted[i] for i in range(len(ratios))] != want:
+            wrong.append(('relative', str(root)))
+        moved = AbsolutePitchCollection([root]).transpose(Fraction(7, 4))
+        if moved[0] != root.transpose(Fraction(7, 4)):
+            wrong.append(('absolute', str(root)))
+        s = Spectrum(root, list(range(1, 33)))
+        wrong += [('partial', str(root), k) for k in range(1, 33) if s[k] != root.transpose(k)]
+        for q in want:
+            if q.with_partial(3) != q or q.at_octave(q.octave) != q:
+                wrong.append(('same', str(q)))
+            if q.with_partial(3).virtual_fundamental.transpose(3) != q:
+                wrong.append(('fundamental', str(q)))
+    assert wrong == []
+
+
+def test_aud62_not_a_number_compares_without_an_error():
+    nan = Pitch('C', 4, float('nan'))
+    assert nan != Pitch('C4') and hash(nan) is not None

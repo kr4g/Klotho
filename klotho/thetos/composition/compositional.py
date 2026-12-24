@@ -259,10 +259,30 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
         second note sounded on the first one's (AUD-51, SLUR-A7).
         """
         result = super().set_mfields(node, **kwargs)
-        if (not getattr(self, '_suppress_instrument_announce', 0)
-                and ('group' in kwargs or 'speaker' in kwargs)):
-            self._announce_leaf_surface_change()
+        if 'group' in kwargs or 'speaker' in kwargs:
+            self._announce_change_of_voice()
         return result
+
+    def _announce_change_of_voice(self):
+        """Announce now, or once at the end of :meth:`batch_writes`."""
+        if getattr(self, '_suppress_instrument_announce', 0):
+            return
+        if self._write_batch_depth:
+            self._voice_changed_in_batch = True
+        else:
+            self._announce_leaf_surface_change()
+
+    _voice_changed_in_batch = False
+
+    @contextmanager
+    def batch_writes(self):
+        """See :meth:`GraphCore.batch_writes`. A run of changes of voice cuts
+        slurs and envelopes once, against the voices as they end up."""
+        with super().batch_writes():
+            yield self
+        if self._voice_changed_in_batch and not self._write_batch_depth:
+            self._voice_changed_in_batch = False
+            self._announce_leaf_surface_change()
 
     def set_instrument(self, node, instrument):
         """Bind an instrument at *node*, then announce the surface change.
@@ -283,8 +303,7 @@ class CompositionalTree(ParameterApiMixin, RhythmTree):
         handler is a no-op.
         """
         result = super().set_instrument(node, instrument)
-        if not getattr(self, '_suppress_instrument_announce', 0):
-            self._announce_leaf_surface_change()
+        self._announce_change_of_voice()
         return result
 
     def subdivide(self, node, S):
@@ -1382,6 +1401,14 @@ def _split_recipes(pfields, mfields, inst):
     return plain, recipes
 
 
+def _top_down(tree):
+    """Node ids, every parent before its children."""
+    queue = [tree.root]
+    for node in queue:
+        queue.extend(tree.successors(node))
+    return queue
+
+
 def _is_pitch_collection_value(value):
     """Pitch collections define ``__call__`` (index delegation), so they must
     be excluded from the callable/distributable classification in setters and
@@ -1884,13 +1911,13 @@ class CompositionalUnit(TemporalUnit):
 
         if plain['inst'] is not None:
             self.set_instrument(self._rt.root, plain['inst'])
-            if 'group' in plain['mfields']:
+            if plain['mfields'].get('group'):
                 # An instrument taken from an ensemble brings its family as
                 # the group; a group given by name is the later word.
                 self._rt.set_mfields(self._rt.root, group=plain['mfields']['group'])
         self._write_recipes(recipes)
 
-    def _write_recipes(self, recipes):
+    def _write_recipes(self, recipes, node_groups=()):
         """Give every sounding note its value from each Pattern or function
         found by :func:`_split_recipes`.
 
@@ -1898,13 +1925,17 @@ class CompositionalUnit(TemporalUnit):
         fields, so that a function for a parameter can read the meta field of
         its note, and a seeded draw falls the same way through either door.
         Call it when the unit is complete: a function may ask its note for
-        anything.
+        anything. ``node_groups``, ``(node, group)`` pairs from the top down,
+        are groups that nodes brought with them; like one given by name, they
+        outrank the family an ensemble instrument brings.
         """
         leaves = self._rt.leaf_nodes
         if recipes['inst'] is not None:
             self.set_instrument(leaves, recipes['inst'])
-            if recipes['group'] is not None:
+            if recipes['group']:
                 self.set_mfields(leaves, group=recipes['group'])
+            for node, group in node_groups:
+                self._rt.set_mfields(node, group=group)
         if recipes['mfields']:
             self.set_mfields(leaves, **recipes['mfields'])
         if recipes['pfields']:
@@ -2098,7 +2129,9 @@ class CompositionalUnit(TemporalUnit):
                 new_uc._rt.set_mfields(new_node, **fields)
 
         # After the tree's own fields: a function may read them.
-        new_uc._write_recipes(recipes)
+        new_uc._write_recipes(recipes, [
+            (mapping[n], tree[n]['group']) for n in _top_down(tree)
+            if tree[n].get('group') is not None])
         return new_uc
 
     @classmethod
@@ -4007,7 +4040,7 @@ class CompositionalUnit(TemporalUnit):
                 f"envelope must be an Envelope; got {type(envelope).__name__}: "
                 f"{envelope!r}. A line from 0 to 1 is Envelope([0, 1])."
             )
-        pfields_list = (list(pfields) if isinstance(pfields, (list, tuple, set, frozenset))
+        pfields_list = (list(pfields) if isinstance(pfields, (list, tuple))
                         else [pfields])
         if not pfields_list:
             raise ValueError("apply_envelope needs at least one pfield name")
@@ -4141,9 +4174,8 @@ class CompositionalUnit(TemporalUnit):
         """The arcs a selection makes: its runs of two or more adjacent
         sounding notes on one instrument and track.
 
-        A caller who asked for a slur is told what they did not get, and why
-        (Ryan, 2026-08-31: "we can certainly have 'sorry, you can't do that'
-        warnings/errors where appropriate"). An instrument change that leaves
+        A caller who asked for a slur is told what they did not get, and why.
+        An instrument change that leaves
         no run is refused, because nothing in the selection shows it. Rests
         that leave no run are visible in the score and give a warning and no
         slur. Notes left over beside an arc are named in a warning.
@@ -4167,13 +4199,16 @@ class CompositionalUnit(TemporalUnit):
         left_out = [n for n in selected if n not in rests and n not in covered]
         if not runs:
             warnings.warn(
-                "apply_slur: no two adjacent notes in the selection sound; "
-                "no slur applied", RuntimeWarning, stacklevel=3)
+                "apply_slur: no slur applied; "
+                + ("no two adjacent notes in the selection sound" if rests
+                   else f"node {selected[0]} is a single note"), RuntimeWarning,
+                stacklevel=_klotho_caller_stacklevel())
         elif left_out:
             warnings.warn(
                 f"apply_slur: node(s) {', '.join(map(str, left_out))} stay outside "
                 f"the slur: a rest or an instrument change leaves each of them "
-                f"alone", RuntimeWarning, stacklevel=3)
+                f"alone", RuntimeWarning,
+                stacklevel=_klotho_caller_stacklevel())
         return runs
 
     def _validate_slur_segment(self, segment, reserved_sets=None):
@@ -6000,9 +6035,13 @@ class CompositionalUnit(TemporalUnit):
         Fraction(1, 1)``. If you want a scaled unit that re-rolls, scale
         then copy.
 
-        Draws are normally made on the first read. Scaling makes any that are
-        still to come, so a unit and its scaled version agree whether or not
-        anybody had listened first.
+        One wrinkle in both directions: only draws that have actually BEEN
+        made are preserved, because the memo fills lazily on read. Scaling a
+        unit whose Binds have never been resolved leaves both units free to
+        draw independently -- there is no draw yet to keep. (Making them at
+        the moment of scaling was tried and taken back: a rule that looks up
+        a field the composer has not written yet was fixed too early, in the
+        source as well.)
 
         Returns
         -------
@@ -6183,10 +6222,6 @@ class CompositionalUnit(TemporalUnit):
         its drawn value is shared between a unit and its copies everywhere
         else too.
         """
-        # Draws are made when first read. Scaled before anyone had listened,
-        # the unit and its copy each drew their own (RETRO-17): make them now.
-        if self._bind_field_keys():
-            self._build_effective_parameter_tree()
         if not self._bind_memo:
             return {}
         targets = self._mirror_bind_targets
