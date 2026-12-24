@@ -98,26 +98,36 @@ def test_the_edit_really_moved_the_music():
 # The defect witnesses -- RED before the fix
 # ----------------------------------------------------------------------
 
-def test_replace_node_keeps_the_note_its_own_dynamic():
-    """T1: reweighting a note must not take the dynamic it was carrying."""
+def _reweigh_and_check(reweigh, why):
+    """Reweigh the second of four notes, under a dynamic of either kind.
+
+    A dynamic written on the note stays with it. One that came from an
+    envelope is read off the curve again, because the notes moved (ruling
+    R88); these tests expected the old reading until that was built. In both
+    cases a wiped payload leaves ``None``, which neither accepts.
+    """
+    u = _unit()
+    leaf = u._rt.leaf_nodes[1]          # MID-SPAN, deliberately not the anchor
+    u._rt.set_pfields(leaf, amp=0.9)
+    reweigh(u._rt, leaf)
+    assert u._rt[leaf].get('amp') == 0.9, why
+
     u = _unit()
     u.apply_envelope(ENV(), 'amp', node=u._rt.root)
-    leaf = u._rt.leaf_nodes[1]          # MID-SPAN, deliberately not the anchor
-    before = u._rt[leaf]['amp']
-    u._rt.replace_node(leaf, proportion=3)
-    assert u._rt[leaf].get('amp') == pytest.approx(before), (
-        "a note that was reweighted lost the dynamic it was carrying")
+    reweigh(u._rt, u._rt.leaf_nodes[1])
+    assert _amps(u) == pytest.approx(_amps(_oracle((1, 3, 1, 1)))), why
+
+
+def test_replace_node_keeps_the_note_its_own_dynamic():
+    """T1: reweighting a note must not take the dynamic it was carrying."""
+    _reweigh_and_check(lambda rt, n: rt.replace_node(n, proportion=3),
+                       "a note that was reweighted lost the dynamic it was carrying")
 
 
 def test_replace_node_data_keeps_the_note_its_own_dynamic():
     """T2: the same, through the other door.  Both are separate overrides."""
-    u = _unit()
-    u.apply_envelope(ENV(), 'amp', node=u._rt.root)
-    leaf = u._rt.leaf_nodes[1]
-    before = u._rt[leaf]['amp']
-    u._rt.replace_node_data(leaf, {'proportion': 3})
-    assert u._rt[leaf].get('amp') == pytest.approx(before), (
-        "a note that was reweighted lost the dynamic it was carrying")
+    _reweigh_and_check(lambda rt, n: rt.replace_node_data(n, {'proportion': 3}),
+                       "a note that was reweighted lost the dynamic it was carrying")
 
 
 def test_replace_node_data_at_the_root_keeps_the_units_routing():
@@ -214,18 +224,13 @@ def test_the_restore_does_not_clobber_a_control_envelopes_respell():
 def test_the_other_three_doors_still_preserve(door):
     """T9: the sanctioned twin.  Nine doors already preserve; the fix makes
     the two outliers agree with them rather than inventing a new rule."""
-    u = _unit()
-    u.apply_envelope(ENV(), 'amp', node=u._rt.root)
-    leaf = u._rt.leaf_nodes[1]
-    before = u._rt[leaf]['amp']
-    if door == 'set_node_data':
-        u._rt.set_node_data(leaf, proportion=3)
-    elif door == 'update_node_data':
-        u._rt.update_node_data(leaf, {'proportion': 3})
-    else:
-        u._rt.set_node_attributes(leaf, {'proportion': 3})
-    assert u._rt[leaf].get('amp') == pytest.approx(before), (
-        f"{door} destroyed a parameter value it has always preserved")
+    doors = {
+        'set_node_data': lambda rt, n: rt.set_node_data(n, proportion=3),
+        'update_node_data': lambda rt, n: rt.update_node_data(n, {'proportion': 3}),
+        'set_node_attributes': lambda rt, n: rt.set_node_attributes(n, {'proportion': 3}),
+    }
+    _reweigh_and_check(doors[door],
+                       f"{door} destroyed a parameter value it has always preserved")
 
 
 def test_a_rest_leaf_and_a_tie_survive_the_preserve():

@@ -1755,6 +1755,13 @@ class CompositionalUnit(TemporalUnit):
         self._slur_specs = {}
         self._next_slur_id = 0
         self._control_envelopes: dict[int, dict] = {}
+        # Envelopes written into the notes (``control=False``). Same
+        # descriptors and same id counter as the control ones, kept apart
+        # because nothing here reaches the playback engine.
+        self._baked_envelopes: dict[int, dict] = {}
+        # (leaf, pfield) -> (envelope id, the very object it wrote there):
+        # who wrote a note's value last. See ``_envelope_owns``.
+        self._envelope_writes: dict[tuple, tuple] = {}
         self._next_envelope_id = 0
         self._next_envelope_split_group = 0
         self._mirror_id_map = None
@@ -2140,7 +2147,7 @@ class CompositionalUnit(TemporalUnit):
         The same recipe then copies the slur specs, envelope anchors and
         memoized Bind draws, which are keyed by node id too -- so the
         correspondence is published on the source for :meth:`_copy_slur_specs`,
-        :meth:`_copy_control_envelopes` and :meth:`_copy_bind_memo` to follow.
+        :meth:`_give_envelopes_to` and :meth:`_copy_bind_memo` to follow.
         """
         src = source_uc._rt
         dst = self._rt
@@ -2864,7 +2871,14 @@ class CompositionalUnit(TemporalUnit):
             self._resplit_overlays_at_instrument_changes()
 
     def _bake_envelope(self, selected, envelope, pfields_list, endpoint,
-                       curve_window=None):
+                       curve_window=None, env_id=None, only=None):
+        """Sample the envelope at each sounding leaf's onset and write it there.
+
+        ``selected`` is the span the curve is stretched over. ``only``, a set
+        of ``(leaf, pfield)``, limits what is WRITTEN without changing the
+        span: a rebake passes the notes the envelope still owns. ``env_id``
+        records each write in ``_envelope_writes``.
+        """
         # timing reads go straight to the (offset-free) cache with the
         # offset added exactly as the Chronon accessors do — each
         # self.nodes[n][...] read used to allocate a proxy and re-check
@@ -2928,7 +2942,10 @@ class CompositionalUnit(TemporalUnit):
             time_scale=full_duration / raw_total if raw_total > 0 else 1.0
         )
         window_offset = window_start * scaled_envelope.total_time
-        self._invalidate_bind_memo_subtree(sounding, pfields_list)
+        for pfield in pfields_list:
+            self._invalidate_bind_memo_subtree(
+                [n for n in sounding if only is None or (n, pfield) in only],
+                [pfield])
         with self._rt.batch_writes():
             for node in sounding:
                 event_time = times[node]['real_onset'] + offset
@@ -2938,7 +2955,67 @@ class CompositionalUnit(TemporalUnit):
                     env_value = scaled_envelope.at_time(relative_time)
                 except ValueError:
                     env_value = scaled_envelope.values[0] if relative_time <= 0 else scaled_envelope.values[-1]
-                self._rt.set_pfields(node, **{pfield: env_value for pfield in pfields_list})
+                # ``* 1.0`` makes a float object nobody else holds, so that
+                # ``_envelope_owns`` can tell this write from any other.
+                values = {pfield: float(env_value) * 1.0
+                          for pfield in pfields_list
+                          if only is None or (node, pfield) in only}
+                if not values:
+                    continue
+                self._rt.set_pfields(node, **values)
+                if env_id is not None:
+                    for pfield, value in values.items():
+                        self._envelope_writes[(node, pfield)] = (env_id, value)
+
+    def _envelopes(self):
+        """Every live envelope as ``(store, id, descriptor)``, both modes."""
+        return [(store, env_id, desc)
+                for store in (self._control_envelopes, self._baked_envelopes)
+                for env_id, desc in store.items()]
+
+    def _pfield_source(self, node, pfield):
+        """``(node, value)`` of the nearest write governing *node*, from the
+        node itself upwards; ``(None, None)`` when there is none."""
+        rx = self._rt._rx
+        while node is not None:
+            data = rx.get_node_data(node)
+            if pfield in data:
+                return node, data[pfield]
+            node = self._rt.parent(node)
+        return None, None
+
+    def _envelope_owns(self, env_id, leaf, pfield):
+        """Whether envelope *env_id* is the last author of *pfield* on *leaf*.
+
+        Last author wins, and re-reading the same curve after an edit is not
+        authoring (ruling R89): a rebake writes only where this answers True.
+
+        The test is IDENTITY with the object the envelope wrote, not
+        equality, so it needs no cooperation from the many doors a pfield can
+        be written through, and a hand-written value that happens to equal
+        the curve is still hand-written.
+
+        A leaf the envelope never wrote is new under it (inserted, grafted).
+        It takes the curve unless it came with a value of its own, or
+        inherits one written above it SINCE the envelope was drawn. Such a
+        write shows: it cleared what the envelope had put on the notes below
+        (:meth:`ParameterLayer._overwrite_descendants`).
+        """
+        source, value = self._pfield_source(leaf, pfield)
+        entry = self._envelope_writes.get((leaf, pfield))
+        if entry is not None:
+            return entry[0] == env_id and value is entry[1]
+        if source is None:
+            return True
+        if source == leaf:
+            return False
+        rx = self._rt._rx
+        for other in self._rt.subtree_leaves(source):
+            entry = self._envelope_writes.get((other, pfield))
+            if (entry is not None and entry[0] == env_id
+                    and pfield not in rx.get_node_data(other)):
+                return False
+        return True
 
     def _resolve_control_envelope_leaves(self, desc):
         anchor = desc["anchor_node"]
@@ -3273,7 +3350,7 @@ class CompositionalUnit(TemporalUnit):
             done.add(group)
         return [n for run in runs for n in run]
 
-    def _rebake_control_envelope(self, desc):
+    def _rebake_envelope(self, env_id, desc):
         # The window has to be brought up to date BEFORE the bake reads it.
         # A split descriptor's window is its position inside the whole span,
         # and a structural edit is exactly the thing that moves it.
@@ -3283,12 +3360,55 @@ class CompositionalUnit(TemporalUnit):
             # ``curve_window`` must ride through, or the first structural
             # edit after a split undoes the split's own value preservation
             # and each half restarts the gesture.
-            self._bake_envelope(sounding, desc["envelope"], desc["pfields"],
-                                desc["endpoint"],
-                                curve_window=desc.get("curve_window"))
+            owned = {(n, pfield) for n in sounding for pfield in desc["pfields"]
+                     if self._envelope_owns(env_id, n, pfield)}
+            if owned:
+                self._bake_envelope(sounding, desc["envelope"], desc["pfields"],
+                                    desc["endpoint"],
+                                    curve_window=desc.get("curve_window"),
+                                    env_id=env_id, only=owned)
         desc["baked_leaves"] = tuple(sounding)
         desc["baked_timing"] = self._control_envelope_timing(
             sounding, span, desc["endpoint"])
+
+    def _envelope_anchor(self, selected):
+        """``(anchor node, leaf subset)`` for a selection of leaves; the
+        subset is ``None`` when it is every leaf under the anchor."""
+        anchor_node = selected[0]
+        for n in selected[1:]:
+            anchor_node = self._rt.lowest_common_ancestor(anchor_node, n)
+        all_anchor_leaves = set(self._rt.subtree_leaves(anchor_node))
+        return anchor_node, (None if set(selected) == all_anchor_leaves
+                             else tuple(selected))
+
+    def _record_baked_envelope(self, selected, envelope, pfields_list, endpoint):
+        """Write the curve into the notes and remember that it governs them.
+
+        One descriptor whatever the instruments: a control envelope is cut at
+        an instrument change to keep its messages on one bus, and a baked one
+        sends none.
+        """
+        env_id = self._next_envelope_id
+        sounding = [n for n in selected if self._rt[n].get('proportion', 1) >= 0]
+        # Read before the bake, whose writes put the timing cache out of date.
+        timing = self._control_envelope_timing(sounding, sounding, endpoint)
+        self._bake_envelope(selected, envelope, pfields_list, endpoint,
+                            env_id=env_id)
+        if not sounding:
+            return None
+        self._next_envelope_id += 1
+        anchor_node, leaf_subset = self._envelope_anchor(selected)
+        self._baked_envelopes[env_id] = {
+            "envelope": envelope,
+            "pfields": list(pfields_list),
+            "endpoint": endpoint,
+            "anchor_node": anchor_node,
+            "leaf_subset": leaf_subset,
+            "baked_leaves": tuple(sounding),
+            "baked_timing": timing,
+            "curve_window": (0.0, 1.0),
+        }
+        return env_id
 
     def _record_control_envelope(self, selected, envelope, pfields_list, endpoint):
         self._ensure_timing_cache()
@@ -3300,12 +3420,7 @@ class CompositionalUnit(TemporalUnit):
             )
             return
 
-        anchor_node = selected[0]
-        for n in selected[1:]:
-            anchor_node = self._rt.lowest_common_ancestor(anchor_node, n)
-
-        all_anchor_leaves = set(self._rt.subtree_leaves(anchor_node))
-        leaf_subset = None if set(selected) == all_anchor_leaves else tuple(selected)
+        anchor_node, leaf_subset = self._envelope_anchor(selected)
 
         self._check_envelope_overlap(pfields_list, sounding)
 
@@ -3323,10 +3438,10 @@ class CompositionalUnit(TemporalUnit):
             self._next_envelope_split_group += 1
         env_ids = []
         for run, window in zip(runs, self._curve_windows(runs, endpoint)):
-            self._bake_envelope(run, envelope, pfields_list, endpoint,
-                                curve_window=window)
             env_id = self._next_envelope_id
             self._next_envelope_id += 1
+            self._bake_envelope(run, envelope, pfields_list, endpoint,
+                                curve_window=window, env_id=env_id)
             run_set = set(run)
             self._control_envelopes[env_id] = {
                 "envelope": envelope,
@@ -3431,12 +3546,12 @@ class CompositionalUnit(TemporalUnit):
 
     def remove_envelope(self, env_id) -> None:
         """
-        Remove a previously-applied control envelope by handle.
+        Remove a previously applied envelope by handle, in either mode.
 
-        The baked pfield values written by this envelope are unset so that
-        each affected leaf falls back to its inherited (parent/instrument)
-        default. Only control-mode envelopes allocate handles; bake-mode
-        envelopes are one-shot writes with no state to remove.
+        Every value the envelope wrote and nobody has written over since is
+        unset, so that note falls back to its inherited (parent/instrument)
+        default. A value written later, by hand or by another envelope, is
+        somebody else's and stays (ruling R89, last author wins).
 
         Only the PFIELDS are unset. An mfield that shares a name with one of
         the envelope's pfields -- a synth control named ``speaker`` or
@@ -3447,13 +3562,15 @@ class CompositionalUnit(TemporalUnit):
         Parameters
         ----------
         env_id : int or iterable of int
-            The identifier returned by ``apply_envelope(..., control=True)``.
-            A LIST is accepted because ``apply_envelope`` returns one when the
-            selection crosses an instrument change and the envelope splits:
-            the documented round trip -- keep the handle, remove it later --
-            has to keep working when the split happens, and a caller cannot
-            be expected to know in advance whether their span crosses a
-            change. Removing a list removes every part of that one gesture.
+            The handle returned by :meth:`apply_envelope`. A LIST is accepted
+            because ``apply_envelope`` returns one with ``scope="per_node"``,
+            and when the selection of a control envelope crosses an
+            instrument change and it splits: the documented round trip --
+            keep the handle, remove it later -- has to keep working when the
+            split happens, and a caller cannot be expected to know in advance
+            whether their span crosses a change. Removing a list removes
+            every part of that one gesture; a ``None`` in it (a silent node
+            got no envelope) is skipped.
 
         Raises
         ------
@@ -3462,20 +3579,26 @@ class CompositionalUnit(TemporalUnit):
         """
         if isinstance(env_id, (list, tuple, set, frozenset)):
             for one in list(env_id):
-                self.remove_envelope(one)
+                if one is not None:
+                    self.remove_envelope(one)
             return
-        if env_id not in self._control_envelopes:
-            raise KeyError(f"No control envelope with id {env_id}")
-        desc = self._control_envelopes.pop(env_id)
-        leaves = self._resolve_control_envelope_leaves(desc)
-        self._invalidate_bind_memo_subtree(leaves, desc["pfields"])
-        for leaf in leaves:
-            if leaf not in self._rt:
+        for store in (self._control_envelopes, self._baked_envelopes):
+            if env_id in store:
+                del store[env_id]
+                break
+        else:
+            raise KeyError(f"No envelope with id {env_id}")
+        for (leaf, pfield), (owner, value) in list(self._envelope_writes.items()):
+            if owner != env_id:
                 continue
-            # pfields only: the namespace-blind ``remove_fields`` took every
-            # same-named mfield with it (docket AUD-140), so a note routed to
-            # loudspeaker 17 fell back to the inherited 12 in silence.
-            self._rt.remove_pfields(leaf, desc["pfields"])
+            del self._envelope_writes[(leaf, pfield)]
+            if (leaf in self._rt
+                    and self._rt._rx.get_node_data(leaf).get(pfield) is value):
+                self._invalidate_bind_memo_subtree([leaf], [pfield])
+                # pfields only: the namespace-blind ``remove_fields`` took
+                # every same-named mfield with it (docket AUD-140), so a note
+                # routed to loudspeaker 17 fell back to the inherited 12.
+                self._rt.remove_pfields(leaf, [pfield])
 
     def apply_envelope(self,
                        envelope: Envelope,
@@ -3504,11 +3627,11 @@ class CompositionalUnit(TemporalUnit):
             Target parameter field(s). Overlap is allowed across different
             fields. Two overlapping spans on the SAME field are rejected only
             when ``control=True``; with ``control=False`` the later
-            application simply overwrites the earlier one. That asymmetry is
-            deliberate: a baked envelope writes its values once and is done,
-            so two of them resolve last-write-wins, which is well defined.
-            Two CONTROL envelopes on one field and span are two live signals
-            driving one parameter, which is not.
+            application simply takes over the notes it covers. That asymmetry
+            is deliberate: a baked envelope is one value per note, so the
+            last one written is well defined. Two CONTROL envelopes on one
+            field and span are two live signals driving one parameter, which
+            is not.
         node : int | list | tuple | set
             Node selector. A single node resolves to subtree leaves. An iterable
             can be treated either as one combined span (``scope="span"``) or as
@@ -3523,10 +3646,11 @@ class CompositionalUnit(TemporalUnit):
             resolved leaves as one contiguous group.  ``"per_node"`` gives
             each node in the iterable its own independent envelope.
         control : bool, default=False
-            When ``True``, values are still baked into the ParameterTree
-            (for inspection) but a control-envelope descriptor is also
-            recorded for runtime bus-based automation via a
-            ``__klEnvCtrl`` control synth.
+            ``False`` samples the curve once per note, at its onset.
+            ``True`` writes the same values (for inspection) and also moves
+            the parameter continuously during playback, through a
+            ``__klEnvCtrl`` control synth. That is the only difference: see
+            Notes for what both do after an edit.
         endpoint : bool, default=True
             If True, envelope span is onset-to-end of the selected sounding
             leaves.  If False, span is onset-to-onset.
@@ -3534,11 +3658,23 @@ class CompositionalUnit(TemporalUnit):
         Returns
         -------
         int | list[int] | None
-            With ``control=True``: the envelope identifier, or a list of them
-            when ``scope="per_node"`` (per-node scope always returns a list).
-            With ``control=False`` (the default) the envelope is baked into
-            the pfield values and there is no identifier to hand back, so the
-            return is ``None``.
+            A handle for :meth:`remove_envelope`. A list with
+            ``scope="per_node"``, and with ``control=True`` when the
+            selection crosses an instrument change. ``None`` when nothing in
+            the selection sounds.
+
+        Notes
+        -----
+        **The envelope follows the music** (ruling R88). After an edit that
+        moves the notes under it -- new children, a graft, a removal, a
+        changed proportion -- the curve is read again at the new onsets, and
+        a note that is new inside the passage gets a value.
+
+        **The last author wins** (ruling R89). That second reading is not a
+        new gesture, so it leaves alone every value written since the
+        envelope was applied: by hand on a note, by a write above the notes,
+        or by another envelope. Applying an envelope again is a new gesture
+        and does overwrite them.
 
         Raises
         ------
@@ -3548,7 +3684,8 @@ class CompositionalUnit(TemporalUnit):
             ``control=True``** -- a same-pfield overlap is detected.
         """
         pfields_list = pfields if isinstance(pfields, list) else [pfields]
-        apply_fn = self._record_control_envelope if control else self._bake_envelope
+        apply_fn = (self._record_control_envelope if control
+                    else self._record_baked_envelope)
         if scope == "span":
             selected = self._resolve_leaf_selection(node=node)
             selected = self._apply_offset_take(selected, offset=offset, take=take)
@@ -4019,6 +4156,11 @@ class CompositionalUnit(TemporalUnit):
                 "split_group": split_group,
             }
             new_ids.append(new_id)
+            for leaf in run:
+                for pfield in desc["pfields"]:
+                    entry = self._envelope_writes.get((leaf, pfield))
+                    if entry is not None and entry[0] == env_id:
+                        self._envelope_writes[(leaf, pfield)] = (new_id, entry[1])
         # The signature has to be recorded against the SAME span its reader will
         # normalise against, and the reader (``_timing_moved`` via
         # ``_split_group_span``) uses the whole GROUP. Recording it against the
@@ -4062,6 +4204,13 @@ class CompositionalUnit(TemporalUnit):
     # foreign-slur split point, dedupe, time ordering, and an atomic rewrite).
 
     def _filter_envelopes_for_rests(self, affected_leaves):
+        for env_id, desc in list(self._baked_envelopes.items()):
+            # A silenced note stays under its envelope: resolving skips rests,
+            # and ``make_sounding`` brings the note back with its value.
+            governed = (desc["leaf_subset"] if desc["leaf_subset"] is not None
+                        else self._rt.subtree_leaves(desc["anchor_node"]))
+            if self._leaf_subset_intersects(governed, affected_leaves):
+                self._rebake_envelope(env_id, desc)
         for env_id, desc in list(self._control_envelopes.items()):
             touched = False
             if desc["leaf_subset"] is not None:
@@ -4083,9 +4232,23 @@ class CompositionalUnit(TemporalUnit):
                 )
                 del self._control_envelopes[env_id]
             else:
-                self._rebake_control_envelope(desc)
+                self._rebake_envelope(env_id, desc)
 
     def _invalidate_envelopes_for_removed_nodes(self, removed_set):
+        for env_id, desc in list(self._baked_envelopes.items()):
+            left = [n for n in self._resolve_control_envelope_leaves(desc)
+                    if n not in removed_set]
+            if not left:
+                # No warning: the values went with the notes, and there was
+                # no automation to lose.
+                del self._baked_envelopes[env_id]
+            elif desc["anchor_node"] in removed_set or desc["leaf_subset"] is not None:
+                if (desc["anchor_node"] in removed_set
+                        or self._leaf_subset_intersects(desc["leaf_subset"], removed_set)):
+                    if desc["anchor_node"] in removed_set:
+                        desc["anchor_node"] = self._rt.root
+                    desc["leaf_subset"] = tuple(left)
+                    self._rebake_envelope(env_id, desc)
         for env_id, desc in list(self._control_envelopes.items()):
             if desc["anchor_node"] in removed_set:
                 warnings.warn(
@@ -4106,7 +4269,7 @@ class CompositionalUnit(TemporalUnit):
                     )
                     del self._control_envelopes[env_id]
                 else:
-                    self._rebake_control_envelope(desc)
+                    self._rebake_envelope(env_id, desc)
 
     def _relocate_id_keyed_state(self, mapping):
         """Follow the content when the fused tree reassigns node ids.
@@ -4142,6 +4305,7 @@ class CompositionalUnit(TemporalUnit):
         """
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
+        self._remap_envelope_writes(mapping)
         self._remap_control_envelopes(mapping)
         # The slur half splits at an instrument change inside its own
         # segmentation, where identity and ordering are settled together.
@@ -4608,8 +4772,28 @@ class CompositionalUnit(TemporalUnit):
         segments.append(current)
         return [seg for seg in segments if len(seg) >= 2]
 
+    def _remap_envelope_writes(self, mapping):
+        """Follow the record of who wrote each note's value.
+
+        A note that grew children hands its entry to them: they sound its
+        value, copied by :meth:`subdivide` or inherited on the raw tree, until
+        the envelope is read again.
+        """
+        if not self._envelope_writes:
+            return
+        leaves = set(self._rt.leaf_nodes)
+        moved = {}
+        for (node, pfield), entry in self._envelope_writes.items():
+            target = mapping.get(node)
+            if target is None:
+                continue
+            for leaf in ((target,) if target in leaves
+                         else self._rt.subtree_leaves(target)):
+                moved.setdefault((leaf, pfield), entry)
+        self._envelope_writes = moved
+
     def _remap_control_envelopes(self, mapping):
-        """Follow every control envelope through a structural edit.
+        """Follow every envelope, of either mode, through a structural edit.
 
         Ryan, 2026-08-31, asked whether control envelopes should absorb the
         way slurs now do: *"Yes. The overall theme here is 'common sense'
@@ -4624,18 +4808,25 @@ class CompositionalUnit(TemporalUnit):
         across by symmetry would be a different feature wearing this one's
         clothes.
         """
-        if not self._control_envelopes:
+        if not (self._control_envelopes or self._baked_envelopes):
             return
         leaf_index = {leaf: i for i, leaf in enumerate(self._rt.leaf_nodes)}
         touched = []
-        for env_id, desc in list(self._control_envelopes.items()):
+        for store, env_id, desc in self._envelopes():
+            baked_mode = store is self._baked_envelopes
             anchor = mapping.get(desc["anchor_node"])
+            if anchor is None and baked_mode:
+                # Pruning a group promotes its notes; the envelope written
+                # into them goes on governing the ones that are left.
+                anchor = self._rt.root
+                if desc["leaf_subset"] is None:
+                    desc["leaf_subset"] = desc.get("baked_leaves") or ()
             if anchor is None:
                 warnings.warn(
                     "Control envelope removed: anchor node was destroyed",
                     RuntimeWarning, stacklevel=3
                 )
-                del self._control_envelopes[env_id]
+                del store[env_id]
                 continue
             desc["anchor_node"] = anchor
             # ``baked_leaves`` records which leaves the STORED VALUES were
@@ -4699,11 +4890,12 @@ class CompositionalUnit(TemporalUnit):
                         seen.add(g)
                         moved.append(g)
             if not moved:
-                warnings.warn(
-                    "Control envelope removed: all target leaves were destroyed",
-                    RuntimeWarning, stacklevel=3
-                )
-                del self._control_envelopes[env_id]
+                if not baked_mode:
+                    warnings.warn(
+                        "Control envelope removed: all target leaves were destroyed",
+                        RuntimeWarning, stacklevel=3
+                    )
+                del store[env_id]
                 continue
             # time order, so the stored subset reads as the span it is
             moved.sort(key=leaf_index.__getitem__)
@@ -4829,11 +5021,14 @@ class CompositionalUnit(TemporalUnit):
         if not pending:
             return
         self._pending_envelope_rebakes = []
-        live = list(self._control_envelopes.values())
+        queued = {id(desc) for desc in pending}
+        # Latest first: a note new under two envelopes belongs to the one
+        # drawn last, and the earlier one then finds it taken.
+        live = sorted(((env_id, desc) for _, env_id, desc in self._envelopes()
+                       if id(desc) in queued), key=lambda e: e[0], reverse=True)
         with self._split_group_pass():
-            for desc in pending:
-                if any(desc is held for held in live):
-                    self._rebake_control_envelope(desc)
+            for env_id, desc in live:
+                self._rebake_envelope(env_id, desc)
 
     @contextmanager
     def _deferred_envelope_rebakes(self):
@@ -5270,6 +5465,8 @@ class CompositionalUnit(TemporalUnit):
         if node is None:
             self._slur_specs.clear()
             self._control_envelopes.clear()
+            self._baked_envelopes.clear()
+            self._envelope_writes.clear()
             self._invalidate_bind_memo()
         else:
             affected_nodes = {node} | set(self._rt.descendants(node))
@@ -5357,51 +5554,7 @@ class CompositionalUnit(TemporalUnit):
                 if mapped:
                     new_cu.apply_slur(node=mapped)
 
-        subtree_node_set = set(original_subtree_nodes)
-        for desc in self._control_envelopes.values():
-            if desc["anchor_node"] not in subtree_node_set:
-                continue
-            new_anchor = old_to_new_mapping[desc["anchor_node"]]
-            new_leaf_subset = None
-            if desc["leaf_subset"] is not None:
-                mapped_leaves = tuple(
-                    old_to_new_mapping[n] for n in desc["leaf_subset"]
-                    if n in old_to_new_mapping
-                )
-                if not mapped_leaves:
-                    continue
-                new_leaf_subset = mapped_leaves
-            new_env_id = new_cu._next_envelope_id
-            new_cu._next_envelope_id += 1
-            new_cu._control_envelopes[new_env_id] = {
-                "envelope": desc["envelope"],
-                "pfields": list(desc["pfields"]),
-                "endpoint": desc["endpoint"],
-                "anchor_node": new_anchor,
-                "leaf_subset": new_leaf_subset,
-                # ``curve_window`` and ``baked_leaves`` travel with the
-                # descriptor or the copy silently differs from its source:
-                # a dropped window restarts each half of a split envelope on
-                # the copy's first structural edit, and a dropped
-                # ``baked_leaves`` makes the rebake gate false-positive on
-                # that edit -- the exact pair 784a3b5 and this session both
-                # paid for once already.
-                "curve_window": desc.get("curve_window") or (0.0, 1.0),
-                "baked_leaves": desc.get("baked_leaves"),
-                # Carried so the copy's halves stay one group. Note what this
-                # does NOT yet buy: a copied envelope does not rebake at all,
-                # because ``baked_timing`` is deliberately not carried three
-                # lines up, so the gate falls back to identity alone. Measured
-                # the same at ``e7a44ec`` and here -- it is pre-existing, it is
-                # ``AF35-47``, and until it is decided this carry is correct but
-                # inert. The earlier version of this comment claimed the halves
-                # would otherwise "freeze on the copy's first structural edit",
-                # which overclaims: they freeze either way today.
-                **({"split_group": desc["split_group"]}
-                   if desc.get("split_group") is not None else {}),
-            }
-        new_cu._next_envelope_split_group = max(
-            new_cu._next_envelope_split_group, self._next_envelope_split_group)
+        self._give_envelopes_to(new_cu, old_to_new_mapping, renumber=True)
 
         return new_cu
     
@@ -5500,9 +5653,12 @@ class CompositionalUnit(TemporalUnit):
         # to a different tree entirely and must not be followed here
         c._slur_specs = self._copy_slur_specs(follow_mirror=False)
         c._next_slur_id = self._next_slur_id
-        c._control_envelopes = self._copy_control_envelopes(follow_mirror=False)
-        c._next_envelope_id = self._next_envelope_id
-        c._next_envelope_split_group = self._next_envelope_split_group
+        c._control_envelopes = {}
+        c._baked_envelopes = {}
+        c._envelope_writes = {}
+        c._next_envelope_id = 0
+        c._next_envelope_split_group = 0
+        self._give_envelopes_to(c, None)
         c._mirror_id_map = None
         c._mirror_bind_targets = None
         c._rt.set_id_state_observer(c._relocate_id_keyed_state)
@@ -5541,39 +5697,76 @@ class CompositionalUnit(TemporalUnit):
             }
         return specs
 
-    def _copy_control_envelopes(self, follow_mirror: bool = True):
-        """Fresh descriptor containers, in the mirror target's ids.
+    @staticmethod
+    def _translate_envelope(desc, mapping):
+        """A copy of one envelope descriptor, in another unit's node ids.
 
-        Same id contract as :meth:`_copy_slur_specs`. Envelope objects are
-        shared (the production copy semantics — envelopes are treated as
-        immutable)."""
-        mapping = self._mirror_target_map(follow_mirror)
-        descs = {}
-        for env_id, desc in self._control_envelopes.items():
-            anchor = desc["anchor_node"]
-            subset = desc["leaf_subset"]
-            if mapping is not None:
-                if anchor not in mapping:
+        ``mapping`` is ``None`` for a structural clone, which keeps its ids.
+        Returns ``None`` when the envelope has nothing left to govern there.
+
+        The one place a descriptor is copied, so a field added to it cannot
+        be carried by some copies and lost by others. ``baked_leaves`` is
+        translated with the rest: in the source's ids it could never match,
+        and every copied envelope read as stale (AUD-46). The Envelope is
+        shared.
+        """
+        anchor, subset = desc["anchor_node"], desc["leaf_subset"]
+        baked = desc.get("baked_leaves")
+        if mapping is not None:
+            if anchor not in mapping:
+                return None
+            anchor = mapping[anchor]
+            if subset is not None:
+                subset = tuple(mapping[n] for n in subset if n in mapping)
+                if not subset:
+                    return None
+            if baked is not None:
+                baked = (None if any(n not in mapping for n in baked)
+                         else tuple(mapping[n] for n in baked))
+        return {
+            **desc,
+            "pfields": list(desc["pfields"]),
+            "anchor_node": anchor,
+            "leaf_subset": subset,
+            "curve_window": desc.get("curve_window") or (0.0, 1.0),
+            "baked_leaves": baked,
+        }
+
+    def _give_envelopes_to(self, other, mapping, renumber=False):
+        """Hand *other*, a copy of this unit, its envelopes and their authorship.
+
+        ``mapping`` translates node ids (``None``: ids are unchanged).
+        Envelope ids are kept, so a handle works on the copy too, unless
+        ``renumber`` asks for fresh ones from *other*'s own counter.
+        """
+        new_ids = {}
+        for mine, theirs in ((self._control_envelopes, other._control_envelopes),
+                             (self._baked_envelopes, other._baked_envelopes)):
+            for env_id, desc in mine.items():
+                copied = self._translate_envelope(desc, mapping)
+                if copied is None:
                     continue
-                anchor = mapping[anchor]
-                if subset is not None:
-                    subset = tuple(mapping[n] for n in subset if n in mapping)
-                    if not subset:
-                        continue
-            elif subset is not None:
-                subset = tuple(subset)
-            descs[env_id] = {
-                "envelope": desc["envelope"],
-                "pfields": list(desc["pfields"]),
-                "endpoint": desc["endpoint"],
-                "anchor_node": anchor,
-                "leaf_subset": subset,
-                "curve_window": desc.get("curve_window") or (0.0, 1.0),
-                "baked_leaves": desc.get("baked_leaves"),
-                **({"split_group": desc["split_group"]}
-                   if desc.get("split_group") is not None else {}),
-            }
-        return descs
+                if mine is self._control_envelopes:
+                    # Without its timing signature a copied CONTROL envelope
+                    # does not notice a change of proportion alone. That is
+                    # open (AF35-47): carrying it moves a recorded snapshot.
+                    copied.pop("baked_timing", None)
+                new_id = env_id
+                if renumber:
+                    new_id = other._next_envelope_id
+                    other._next_envelope_id += 1
+                new_ids[env_id] = new_id
+                theirs[new_id] = copied
+        for (node, pfield), (env_id, value) in self._envelope_writes.items():
+            target = node if mapping is None else mapping.get(node)
+            if target is not None and env_id in new_ids:
+                other._envelope_writes[(target, pfield)] = (new_ids[env_id], value)
+        # The counters that MINT ids travel too, or the copy could mint one of
+        # these again and two unrelated envelopes would read as one.
+        other._next_envelope_id = max(other._next_envelope_id,
+                                      0 if renumber else self._next_envelope_id)
+        other._next_envelope_split_group = max(other._next_envelope_split_group,
+                                               self._next_envelope_split_group)
 
     def _copy_bind_memo(self):
         """Fresh memo container, in the mirror target's ids.
@@ -5655,31 +5848,7 @@ class CompositionalUnit(TemporalUnit):
             }
         c._next_slur_id = self._next_slur_id
 
-        for env_id, desc in self._control_envelopes.items():
-            if desc["anchor_node"] not in old_to_new_mapping:
-                continue
-            mapped_leaf_subset = (
-                tuple(
-                    old_to_new_mapping[n]
-                    for n in desc["leaf_subset"]
-                    if n in old_to_new_mapping
-                )
-                if desc["leaf_subset"] is not None
-                else None
-            )
-            c._control_envelopes[env_id] = {
-                "envelope": desc["envelope"],
-                "pfields": list(desc["pfields"]),
-                "endpoint": desc["endpoint"],
-                "anchor_node": old_to_new_mapping[desc["anchor_node"]],
-                "leaf_subset": mapped_leaf_subset,
-                "curve_window": desc.get("curve_window") or (0.0, 1.0),
-                "baked_leaves": desc.get("baked_leaves"),
-                **({"split_group": desc["split_group"]}
-                   if desc.get("split_group") is not None else {}),
-            }
-        c._next_envelope_id = self._next_envelope_id
-        c._next_envelope_split_group = self._next_envelope_split_group
+        self._give_envelopes_to(c, old_to_new_mapping)
 
         c._attributed = self._attributed  # rebuild passed every slot; restore truth
         c._offset = self._offset
