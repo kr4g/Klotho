@@ -222,6 +222,9 @@ def _refuse_arrays(tracks, desk):
 
 _TOLD = set()
 
+# Delays whose fully wet side is "input plus repeats".
+_ALWAYS_DRY = frozenset({'kl_delay', 'fd_combDelay'})
+
 
 def _warn_dry_returns(score, desk):
     """Say it once when a return lets the untouched sound through."""
@@ -234,7 +237,13 @@ def _warn_dry_returns(score, desk):
             mix = fx.pfields.get('mix', controls.get('mix'))
             if getattr(fx, 'key', None) or is_moving(mix) or mix is None:
                 continue
-            if mix < 1 and (name, fx.name) not in _TOLD:
+            if fx.name in _ALWAYS_DRY and (name, fx.name) not in _TOLD:
+                _TOLD.add((name, fx.name))
+                print(f"Klotho FYI: {fx.name!r} on {name!r} always lets the "
+                      f"untouched sound through, also at mix=1, so the tracks "
+                      f"that send there get louder. 'chip_echo' with mix=1 "
+                      f"gives the repeats alone.")
+            elif mix < 1 and (name, fx.name) not in _TOLD:
                 _TOLD.add((name, fx.name))
                 print(f"Klotho FYI: {fx.name!r} on {name!r} has mix={mix:g}, so "
                       f"part of what is sent there comes back untouched and "

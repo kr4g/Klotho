@@ -89,8 +89,11 @@ def nrt(messages, seconds, channels=2, folder=None):
         bad = [ln for ln in log.splitlines() if 'FAILURE' in ln
                and 'not found' not in ln]
         assert run.returncode == 0 and not bad, log[-2000:]
+        import warnings
         import scipy.io.wavfile as wavfile
-        _, audio = wavfile.read(d / 'out.wav')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')     # scsynth's PEAK chunk
+            _, audio = wavfile.read(d / 'out.wav')
     return np.atleast_2d(audio.T).astype(float)
 
 

@@ -67,8 +67,13 @@ SynthDef(\kl_duck, { |inBus=0, outBus=0, keyBus=0, depth=0.8, thresh=0.05,
     attackTime=0.005, releaseTime=0.2, mix=1.0, gain=1.0|
     var dry = In.ar(inBus, 2);
     var key = In.ar(keyBus, 2);
-    var env = Amplitude.kr(max(key[0].abs, key[1].abs), attackTime.max(0.0005), releaseTime.max(0.001));
-    var amount = (env / thresh.max(0.0001)).clip(0, 1);
+    // Follow the key's peaks at once and slow the ducking down afterwards: a
+    // slow follower would settle well below the peak and never reach `depth`.
+    // Amplitude.ar and not .kr, which looks at one sample in every block and
+    // misses the peaks of a steady tone (measured: 0.03 to 0.1 for a peak
+    // of 0.1).
+    var env = A2K.kr(Amplitude.ar(max(key[0].abs, key[1].abs), 0.0001, releaseTime.max(0.001)));
+    var amount = LagUD.kr((env / thresh.max(0.0001)).clip(0, 1), attackTime.max(0), 0.01);
     var sig = dry * (1 - (depth.clip(0, 1) * amount)) * gain;
     ReplaceOut.ar(outBus, SelectX.ar(mix.clip(0, 1), [dry, sig]));
 }).writeDefFile(fxDir);

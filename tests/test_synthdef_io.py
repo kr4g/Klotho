@@ -58,12 +58,16 @@ _KINDS = json.loads(rm._KINDS_PATH.read_text())
 #: wide.  Every ``__busRouterN`` writes twice for the first reason, at its
 #: own width, and is checked by derivation instead of being listed.
 MULTI_WRITER = [
-    '__busRouter', '__busRouterMonitor', '__chainLimiter',
+    '__busRouter', '__busRouterMonitor', '__chainLimiter', '__klStrip',
     'fd_glass', 'fd_longsaw', 'fd_quin',
 ]
 
 #: The only def in the tree that does not write audio.
 CONTROL_RATE_WRITER = '__klEnvCtrl'
+CONTROL_RATE_WRITERS = ['__klEnvCtrl', '__klEnvSmooth']
+
+#: Effects that listen to a second channel (``key=``).
+KEYED_FX = {'kl_comp', 'kl_duck'}
 
 #: The ``__spatialDecodeN`` / ``__busRouterN`` / ``__spatialArrayOutN``
 #: members present in the sidecar, by name.  Derived from the names
@@ -192,23 +196,26 @@ class TestKindInvariants:
 
     def test_every_effect_is_two_in_two_out_replace_out(self):
         names = _names('fx')
-        assert len(names) == 30
+        assert len(names) == 32
         for name in names:
+            # The keyed pair reads a second bus, the channel it listens to.
+            reads = 2 if name in KEYED_FX else 1
             assert _IO[name] == {
                 'ins': 2, 'outs': 2,
-                'reads': [{'ugen': 'In', 'rate': 'audio', 'channels': 2}],
+                'reads': [{'ugen': 'In', 'rate': 'audio', 'channels': 2}] * reads,
                 'writes': [{'ugen': 'ReplaceOut', 'rate': 'audio', 'channels': 2}],
             }, name
 
-    def test_infra_is_the_four_fixed_defs_plus_the_width_families(self):
-        """The fixed four are the stock stereo router, its monitoring twin,
-        the chain limiter and the control-envelope writer.  Everything else
+    def test_infra_is_the_eight_fixed_defs_plus_the_width_families(self):
+        """The fixed eight are the stock stereo router, its monitoring twin,
+        the chain limiter, the two control-envelope writers and the desk's
+        strip, send and crossfade.  Everything else
         classified ``infra`` must be a width-family member -- an infra def
         that is neither means the assets and the name parser have drifted.
         """
         assert sorted(set(_names('infra')) - set(FAMILY)) == [
             '__busRouter', '__busRouterMonitor', '__chainLimiter',
-            '__klEnvCtrl',
+            '__klEnvCtrl', '__klEnvSmooth', '__klMix', '__klSend', '__klStrip',
         ]
         assert set(FAMILY) <= set(_names('infra'))
 
@@ -222,15 +229,15 @@ class TestExceptions:
 
     def test_shape_distribution_outside_the_width_families(self):
         """The tree the families did not touch: 149 instruments writing a
-        stereo pair, 33 two-in/two-out defs (30 effects plus the three
-        stock routers), and the one control-rate writer."""
+        stereo pair, 38 two-in/two-out defs (32 effects, the three stock
+        routers and the desk's three), and the two control-rate writers."""
         counts = {}
         for name in NON_FAMILY:
             rec = _IO[name]
             key = (rec['ins'], rec['outs'])
             counts[key] = counts.get(key, 0) + 1
-        assert counts == {(0, 2): 149, (2, 2): 33, (0, 1): 1}
-        assert sum(counts.values()) == 183
+        assert counts == {(0, 2): 149, (2, 2): 38, (0, 1): 2}
+        assert sum(counts.values()) == 189
 
     def test_the_families_shapes_are_the_widths_in_their_names(self):
         """Each family's shape is a FUNCTION of its width, so it is checked
@@ -245,10 +252,10 @@ class TestExceptions:
                 for name in FAMILY} == expected
 
     def test_the_sidecar_holds_every_def_and_nothing_more(self):
-        assert len(_IO) == len(_MANIFEST) == 183 + len(FAMILY) == 210
+        assert len(_IO) == len(_MANIFEST) == 189 + len(FAMILY) == 216
         assert len(FAMILY) == 27
 
-    def test_multi_writer_defs_outside_the_families_are_exactly_these_six(self):
+    def test_multi_writer_defs_outside_the_families_are_exactly_these(self):
         assert sorted(n for n in NON_FAMILY
                       if len(_IO[n]['writes']) > 1) == MULTI_WRITER
 
@@ -265,14 +272,16 @@ class TestExceptions:
         for name in ('fd_glass', 'fd_longsaw', 'fd_quin'):
             assert [w['ugen'] for w in _IO[name]['writes']] == ['Out', 'Out'], name
 
-    def test_only_non_audio_writer_is_kl_env_ctrl(self):
-        assert sorted(n for n, r in _IO.items()
-                      if any(w['rate'] != 'audio' for w in r['writes'])) == [
-            CONTROL_RATE_WRITER]
+    def test_the_strip_writes_its_tap_bus_and_its_output(self):
+        assert [w['ugen'] for w in _IO['__klStrip']['writes']] == ['Out', 'Out']
 
-    def test_the_only_non_family_def_not_two_out_is_kl_env_ctrl(self):
+    def test_only_non_audio_writers_are_the_envelope_pair(self):
+        assert sorted(n for n, r in _IO.items()
+                      if any(w['rate'] != 'audio' for w in r['writes'])) == CONTROL_RATE_WRITERS
+
+    def test_the_only_non_family_defs_not_two_out_are_the_envelope_pair(self):
         assert sorted((n, _IO[n]['outs']) for n in NON_FAMILY
-                      if _IO[n]['outs'] != 2) == [(CONTROL_RATE_WRITER, 1)]
+                      if _IO[n]['outs'] != 2) == [(n, 1) for n in CONTROL_RATE_WRITERS]
 
     def test_the_only_family_defs_that_are_two_out_are_the_narrow_ones(self):
         """A decoder is stereo out at every width, and a 2-wide router and
