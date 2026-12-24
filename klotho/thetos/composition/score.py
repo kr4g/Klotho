@@ -40,6 +40,7 @@ from klotho.thetos.composition.mixer import (
     channel_settings,
     iter_effects,
     iter_sections,
+    needs_strip,
 )
 from klotho.thetos.instruments.base import Effect
 from klotho.thetos.instruments._shared import (
@@ -844,8 +845,8 @@ class Score:
             raise ValueError(
                 f"the same Parallel(...) appears twice in the chain of track "
                 f"'{name}'; build two")
-        if labels is not None and (sections or any(
-                mixer.get(k) for k in mixer)):
+        if labels is not None and (sections or mixer.get('notes')
+                                   or needs_strip(mixer)):
             raise ValueError(
                 f"track {name!r} declares speakers, and gain, pan, width, "
                 f"mute, sends, out, notes and Parallel work on stereo tracks "

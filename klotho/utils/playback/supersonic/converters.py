@@ -1256,7 +1256,7 @@ def _build_score_meta(score, solo=None) -> dict:
     inserts: dict[str, list] = {}
     for name, track_data in score._tracks.items():
         if track_data["inserts"]:
-            inserts[name] = chain_meta(track_data["inserts"], name)
+            inserts[name] = chain_meta(track_data["inserts"], name, score)
     meta: dict = {}
     if groups:
         meta["groups"] = groups
@@ -1705,7 +1705,9 @@ def convert_score_to_sc_events(score, start_time=None, solo=None,
     """
     from klotho.chronos.temporal_units.temporal import _reoffset
     from klotho.thetos.instruments.base import reset_kit_rotations
-    from klotho.utils.playback.supersonic.mixer_lowering import mixer_curves
+    from klotho.utils.playback.supersonic.mixer_lowering import (
+        hush_for_solo, mixer_curves,
+    )
 
     # Family round-robin counters (loose-Event lowering) restart per
     # conversion so replaying a score renders identically.
@@ -1734,6 +1736,7 @@ def convert_score_to_sc_events(score, start_time=None, solo=None,
                 uc_events, uc_ctrl = _lower_score_uc(uc, item.track)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
+        all_events = hush_for_solo(score, all_events, solo)
         mixer_curves(score, all_events, control_descriptors, pre_shift)
     finally:
         if pre_shift:
@@ -1749,10 +1752,16 @@ def convert_score_to_sc_events(score, start_time=None, solo=None,
     _apply_spatial_routing(score, all_events)
 
     if start_time is not None and all_events:
-        shift = float(start_time) - all_events[0]["start"]
+        # The resting values a desk states at 0 are not where the music
+        # begins; the curves are part of it.
+        first = min([e["start"] for e in all_events if not e.get("_rest")]
+                    + [d["start"] for d in control_descriptors])
+        shift = float(start_time) - first
         if shift:
             for ev in all_events:
                 ev["start"] += shift
+                if ev.get("_rest"):
+                    ev["start"] = max(0.0, ev["start"])
             for desc in control_descriptors:
                 desc["start"] += shift
                 for target in desc["targets"]:

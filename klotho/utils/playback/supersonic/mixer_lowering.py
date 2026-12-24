@@ -44,6 +44,7 @@ from klotho.thetos.composition.mixer import (
     iter_effects,
     iter_sections,
     knob,
+    needs_strip,
 )
 from klotho.thetos.instruments._shared import load_ss_manifest
 
@@ -75,16 +76,30 @@ def branch_uid(section, i):
 # Effects: numbers now, curves later
 # ---------------------------------------------------------------------------
 
+def _initial(setting, score):
+    """The value of *setting* before anything moves it: its plain number, or
+    what its EARLIEST curve begins with, in whatever order they were given."""
+    if setting.rest is None and len(setting.curves) > 1:
+        def start(o):
+            if isinstance(o.first, str):
+                # An unknown name is refused, with its context, by _span.
+                return (score._items[o.first].start
+                        if o.first in score._items else math.inf)
+            return score.start if o.first is None else float(o.first)
+        setting.curves.sort(key=start)
+    return setting.initial
+
+
 def _fx_curves(fx):
     """``{setting: Knob}`` for the settings of *fx* given as curves."""
     return {k: knob(v, f"{k!r} of effect {fx.name!r}")
             for k, v in getattr(fx, 'args', {}).items() if is_moving(v)}
 
 
-def _fx_meta(fx, track):
+def _fx_meta(fx, track, score):
     args = fx.args
     for k, moving in _fx_curves(fx).items():
-        args[k] = moving.initial
+        args[k] = _initial(moving, score)
     entry = {"uid": fx.uid, "defName": fx.defName, "args": args}
     controls = load_ss_manifest().get(fx.defName)
     listens = controls is None or 'keyBus' in controls
@@ -105,22 +120,22 @@ def _fx_meta(fx, track):
     return entry
 
 
-def chain_meta(chain, track):
+def chain_meta(chain, track, score):
     """One insert chain as the scheduler's list of specs."""
     out = []
     for item in chain:
         if not isinstance(item, Parallel):
-            out.append(_fx_meta(item, track))
+            out.append(_fx_meta(item, track, score))
             continue
         spec = {"parallel": item.uid}
         if item.mix is not None:
-            spec["mix"] = item.mix.initial
-            spec["branches"] = [{"chain": chain_meta(ch, track)}
+            spec["mix"] = _initial(item.mix, score)
+            spec["branches"] = [{"chain": chain_meta(ch, track, score)}
                                 for _, ch in item.branches]
         else:
             spec["branches"] = [
-                {"uid": branch_uid(item, i), "gain": level.initial,
-                 "chain": chain_meta(ch, track)}
+                {"uid": branch_uid(item, i), "gain": _initial(level, score),
+                 "chain": chain_meta(ch, track, score)}
                 for i, (level, ch) in enumerate(item.branches)]
         out.append(spec)
     return out
@@ -134,14 +149,6 @@ def _settings(tracks, name):
     return tracks.get(name, {}).get("mixer") or {}
 
 
-def _needs_strip(settings):
-    if settings.get("out", "main") != "main" or settings.get("sends"):
-        return True
-    return any(
-        k in settings and (settings[k].curves or settings[k].rest != neutral)
-        for k, neutral in NEUTRAL.items())
-
-
 def mixer_meta(score, solo=None):
     """``meta['mixer']`` for *score*, or ``None`` when no channel uses it.
 
@@ -152,7 +159,7 @@ def mixer_meta(score, solo=None):
     if solo is not None:
         solo = [solo] if isinstance(solo, str) else list(solo)
     if not solo and not any(
-            _needs_strip(_settings(tracks, n))
+            needs_strip(_settings(tracks, n))
             or any(getattr(fx, 'key', None) for fx in
                    iter_effects(rec["inserts"]))
             for n, rec in tracks.items()):
@@ -161,15 +168,16 @@ def mixer_meta(score, solo=None):
     desk = Desk(tracks)
     _refuse_arrays(tracks, desk)
     _warn_dry_returns(score, desk)
-    direct, live_sends = desk.solo(solo) if solo else (set(desk.names), None)
+    direct, live_sends, _ = (desk.solo(solo) if solo
+                             else (set(desk.names), None, ()))
 
     strips, sends = {}, {}
     for name in [*desk.names, "main"]:
         st = _settings(tracks, name)
         on = name == "main" or name in direct
-        if not _needs_strip(st) and on:
+        if not needs_strip(st) and on:
             continue
-        value = {k: (st[k].initial if k in st else neutral)
+        value = {k: (_initial(st[k], score) if k in st else neutral)
                  for k, neutral in NEUTRAL.items()}
         strips[name] = {
             "uid": strip_uid(name),
@@ -180,7 +188,7 @@ def mixer_meta(score, solo=None):
             "direct": 1 if on else 0,
         }
         taps = [
-            {"uid": send_uid(name, to), "to": to, "gain": level.initial,
+            {"uid": send_uid(name, to), "to": to, "gain": _initial(level, score),
              "mute": value["mute"], "pre": pre}
             for to, (level, pre) in (st.get("sends") or {}).items()
             if live_sends is None or (name, to) in live_sends]
@@ -190,9 +198,33 @@ def mixer_meta(score, solo=None):
     for source, _, fx in desk.keys:
         mute = _settings(tracks, source).get("mute")
         keys.append({"uid": key_uid(fx), "from": source, "fx": fx.uid,
-                     "mute": mute.initial if mute else 0.0})
+                     "mute": _initial(mute, score) if mute else 0.0})
     return {"order": desk.order, "strips": strips, "sends": sends,
             "keys": keys}
+
+
+def hush_for_solo(score, events, solo):
+    """Turn notes that would sound beside the soloed tracks into rests.
+
+    Solo switches channel outputs. That cannot silence notes played on a
+    channel the soloed sound itself passes through: a group, or main. Rests
+    keep the length of the piece, and so of a loop.
+    """
+    if not solo:
+        return events
+    names = [solo] if isinstance(solo, str) else list(solo)
+    _, _, hushed = Desk(score._tracks).solo(names)
+    gone, out = set(), []
+    for e in events:
+        if (e["type"] == "new" and e.get("defName") != "__rest__"
+                and _group_of(e, score._tracks) in hushed):
+            gone.add(e["id"])
+            out.append({"type": "new", "id": e["id"], "defName": "__rest__",
+                        "start": e["start"], "dur": e.get("dur"),
+                        "pfields": {}, "group": e.get("group", "default")})
+        elif e["type"] == "new" or e["id"] not in gone:
+            out.append(e)
+    return out
 
 
 def _refuse_arrays(tracks, desk):
@@ -200,7 +232,7 @@ def _refuse_arrays(tracks, desk):
     wide = {n for n, rec in tracks.items() if rec.get("labels") is not None}
     if not wide:
         return
-    if _needs_strip(_settings(tracks, "main")):
+    if needs_strip(_settings(tracks, "main")):
         raise ValueError(
             "track 'main' has a level, pan, width or mute, and the score has "
             f"a speaker array on {', '.join(map(repr, sorted(wide)))}. Those "
@@ -412,20 +444,27 @@ def mixer_curves(score, events, descriptors, shift=0.0):
             claim(what, param, uids, t0, t1, f"the curve over {o.where()}")
         if min(s[0] for s in spans) > 1e-9:
             # Put the resting value back at the start of every loop cycle.
-            for uid in uids:
-                events.append({"type": "set", "id": uid, "start": 0.0,
-                               "pfields": {param: setting.initial},
-                               "group": "main"})
+            # In front of all events, so that a unit that plays the same
+            # effect from 0 on has the last word.
+            events[:0] = [{"type": "set", "id": uid, "start": 0.0,
+                           "pfields": {param: _initial(setting, score)},
+                           "group": "main", "_rest": True} for uid in uids]
         for t0, t1, o in spans:
             _drop_sets(events, set(uids), param, t0, t1)
-            for uid in uids:
-                # The scheduler maps a node that already exists only at a
-                # `set` due exactly when the curve starts; an empty one does.
-                events.append({"type": "set", "id": uid, "start": t0,
-                               "pfields": {}, "group": "main"})
             add(o, setting, param,
                 [{"id": uid, "startTime": t0} for uid in uids],
                 t0, t1, True, what)
+
+    # When each synth is let go. A slur is one synth: a `new` for its first
+    # note and a `set` with a length of its own for every later one.
+    ends = {}
+    for e in events:
+        if e["type"] == "release":
+            continue
+        dur = e.get("dur")
+        if dur is None:
+            dur = math.inf if e["type"] == "new" else 0.0
+        ends[e["id"]] = max(ends.get(e["id"], 0.0), e["start"] + dur)
 
     for name, rec in score._tracks.items():
         for param, setting in ((rec.get("mixer") or {}).get("notes") or {}).items():
@@ -437,11 +476,10 @@ def mixer_curves(score, events, descriptors, shift=0.0):
                        and e.get("defName") != "__rest__"
                        and _group_of(e, score._tracks) == name
                        and e["start"] < t1 - 1e-9
-                       and (e.get("dur") is None
-                            or e["start"] + e["dur"] > t0 + 1e-9)]
+                       and ends[e["id"]] > t0 + 1e-9]
                 if not hit:
                     print(f"Klotho FYI: {what} follow a curve over "
-                          f"{o.where()}, and no note of that track sounds "
+                          f"{o.where()}, and no note of that track is held "
                           f"there.")
                     continue
                 _refuse_missing_setting(hit, param, what)

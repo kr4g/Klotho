@@ -153,7 +153,8 @@ other but not overlap.
 
    score.track('lead', notes={'toneLPFRatio': over(Env([1, 6]), 'verse', 'chorus')})
 
-It takes hold of every note sounding in that stretch, in place of the note's own value. The instruments may differ if
+It takes hold of every note held in that stretch, in place of the note's own value (not of a gong still ringing after
+its written length). The instruments may differ if
 all of them have the setting. For loudness, a curve on ``gain`` is usually better: it leaves the accents in the notes
 alone.
 

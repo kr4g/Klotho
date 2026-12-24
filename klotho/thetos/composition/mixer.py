@@ -27,6 +27,8 @@ import math
 from difflib import get_close_matches
 from uuid import uuid4
 
+import numpy as np
+
 from klotho.dynatos.envelopes import Envelope
 from klotho.thetos.instruments.base import Effect
 
@@ -93,6 +95,8 @@ def over(curve, first=None, last=None):
     if isinstance(curve, Over):
         raise TypeError("over() is already laid over a stretch; name both "
                         "ends in one call: over(curve, 'verse', 'chorus')")
+    if isinstance(curve, bool):
+        curve = float(curve)
     if not (isinstance(curve, Envelope) or callable(curve) or _is_number(curve)):
         raise TypeError(f"over() needs an Envelope, a function of seconds or "
                         f"a number, got {curve!r}")
@@ -167,6 +171,8 @@ class Knob:
 
 
 def curve_number(v, what):
+    if isinstance(v, (bool, np.bool_)):     # mute=lambda t: t > 2
+        return float(v)
     if not _is_number(v):
         raise ValueError(f"{what} must give a finite number, got {v!r}")
     return float(v)
@@ -194,6 +200,8 @@ def knob(value, what, lo=None, hi=None, rest_allowed=True):
     parts = list(value) if isinstance(value, (list, tuple)) else [value]
     rest, curves = None, []
     for i, part in enumerate(parts):
+        if isinstance(part, bool):
+            part = float(part)
         if i == 0 and len(parts) > 1 and _is_number(part):
             rest = knob(part, what, lo, hi, rest_allowed).rest
         elif isinstance(part, Over):
@@ -278,14 +286,14 @@ class Parallel:
         self._uid = uuid4().hex[:12]
         if mix is not None:
             self.mix = knob(mix, 'Parallel mix', 0, 1)
+            if any(isinstance(x, tuple) for x in _as_list(branches)):
+                raise ValueError("a branch with a level and mix= say the same "
+                                 "thing twice; use one of them")
             chain = _chain(branches)
             if chain and any(x is dry for x in _as_list(branches)[1:]):
                 raise ValueError("with mix=, give Parallel one chain of "
                                  "effects; the untouched sound is the other "
                                  "side of the mix")
-            if any(isinstance(x, tuple) for x in _as_list(branches)):
-                raise ValueError("a branch with a level and mix= say the same "
-                                 "thing twice; use one of them")
             if not chain:
                 raise ValueError("Parallel(mix=...) needs at least one effect")
             self.branches = [(None, []), (None, chain)]
@@ -344,7 +352,10 @@ def _chain(items):
         if x is dry:
             continue
         if isinstance(x, tuple):
-            continue  # reported by the caller, which knows the context
+            raise TypeError(
+                f"{x!r} gives a level to one effect of a chain. A level "
+                f"belongs to a whole branch: (0.4, [effect, effect]). For a "
+                f"partly treated sound use the effect's own mix")
         if not isinstance(x, (Effect, Parallel)):
             raise TypeError(f"expected an effect, a list of effects, dry or "
                             f"Parallel(...), got {x!r}")
@@ -378,6 +389,15 @@ PAN_LAWS = ('balance', 'power')
 
 _LIMITS = {'gain': (0, None), 'pan': (-1, 1), 'width': (0, 2), 'mute': (0, 1)}
 NEUTRAL = {'gain': 1.0, 'pan': 0.0, 'width': 1.0, 'mute': 0.0}
+
+
+def needs_strip(settings):
+    """True when a channel's settings are more than passing sound to main."""
+    if settings.get("out", "main") != "main" or settings.get("sends"):
+        return True
+    return any(
+        k in settings and (settings[k].curves or settings[k].rest != neutral)
+        for k, neutral in NEUTRAL.items())
 
 
 def channel_settings(name, stated):
@@ -512,8 +532,9 @@ class Desk:
     def solo(self, names):
         """What stays audible when *names* are soloed.
 
-        Returns ``(direct, sends)``: the channels whose own output is on,
-        and the ``(from, to)`` sends that are on.
+        Returns ``(direct, sends, hushed)``: the channels whose own output
+        is on, the ``(from, to)`` sends that are on, and the channels a
+        soloed sound only passes through, whose own notes must not sound.
         """
         for n in names:
             self._need(n, "solo names")
@@ -527,15 +548,7 @@ class Desk:
                     up.update(seen)
                     break
                 t = self.out[t]
-        feed = set(up)
-        grew = True
-        while grew:                     # what fills a soloed return
-            grew = False
-            for n in self.names:
-                if n not in feed and (self.out[n] in feed
-                                      or feed & set(self.sends[n])):
-                    feed.add(n)
-                    grew = True
+        feed = self._suppliers(up)      # what fills a soloed return
         down = set(up)
         todo = list(up)
         while todo:                     # on the way to the loudspeakers
@@ -546,11 +559,35 @@ class Desk:
                     todo.append(t)
         if 'main' in full:
             down = set(self.names) | {'main'}
+        hushed = (down | {'main'}) - feed if 'main' not in full else set()
+        # Side inputs keep working: supply what an audible effect listens to.
+        # A listened-to channel the soloed sound passes through is left out,
+        # since anything let into it would be heard.
+        heard = down | feed
+        grew = True
+        while grew:
+            keys = {s for s, listener, _ in self.keys
+                    if listener in heard | feed and s not in down | feed}
+            grew = bool(keys)
+            feed |= self._suppliers(keys)
         direct = {n for n in self.names
                   if n in down or self.out[n] in feed}
         sends = {(n, t) for n in self.names for t in self.sends[n]
                  if n in down or t in feed}
-        return direct, sends
+        return direct, sends, hushed
+
+    def _suppliers(self, names):
+        """*names* and every channel whose sound reaches them."""
+        found = set(names)
+        grew = True
+        while grew:
+            grew = False
+            for n in self.names:
+                if n not in found and (self.out[n] in found
+                                       or found & set(self.sends[n])):
+                    found.add(n)
+                    grew = True
+        return found
 
 
 def _find_loop(feeds):

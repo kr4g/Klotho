@@ -232,6 +232,10 @@ class SynthDefFX(Effect):
         # own SynthDef happens to call ``key``.
         key = initial_args.pop('key') if isinstance(
             initial_args.get('key'), str) else None
+        # A list is one setting with several curves; a tuple would be read as
+        # one value for each voice of a chord wherever pfields are lowered.
+        initial_args = {k: list(v) if isinstance(v, tuple) else v
+                        for k, v in initial_args.items()}
         super().__init__(name=defName, pfields=initial_args)
         self._defName = defName
         self._key = key

@@ -653,10 +653,18 @@
     this._trackMap = trackMap;
     // Stems follow this list. They must add up to what enters main, so a
     // channel that goes into a group is in the group's stem and has none of
-    // its own. Declared order, not build order, names the files.
+    // its own, and neither has one that solo has switched off -- unless a
+    // send takes it to main. Declared order, not build order, names the
+    // files.
     this._trackOrder = (meta.groups || []).filter(function(n) {
-      return !strips[n] || strips[n].out === 'main';
+      return reachesMain(n) || trackMap[n].mainSends;
     });
+    this._trackOrder.forEach(function(n) {
+      trackMap[n].stemPost = reachesMain(n);
+    });
+    function reachesMain(n) {
+      return !strips[n] || (strips[n].out === 'main' && !!strips[n].direct);
+    }
   };
 
   proto._newDeskNode = function(track, uid, defName, args) {
@@ -671,9 +679,19 @@
 
   proto._buildTaps = function(track, fromBus, taps) {
     for (var i = 0; taps && i < taps.length; i++) {
-      this._newDeskNode(track, taps[i].uid, '__klSend',
-        ['inBus', fromBus, 'outBus', taps[i].bus,
-         'gain', taps[i].gain, 'mute', taps[i].mute]);
+      var tap = taps[i];
+      // What a send adds to main belongs in this channel's stem as well, so
+      // it goes by way of a bus the stem can read.
+      var via = tap.toMain ? this._allocAudioBusN(BUS_CHANNELS) : null;
+      this._newDeskNode(track, tap.uid, '__klSend',
+        ['inBus', fromBus, 'outBus', via != null ? via : tap.bus,
+         'gain', tap.gain, 'mute', tap.mute]);
+      if (via != null) {
+        var id = this.sonic.nextNodeId();
+        this.sonic.send('/s_new', '__busRouter', id, 1, track.parentGroup,
+          'inBus', via, 'outBus', tap.bus, 'gain', 1);
+        (track.mainSends = track.mainSends || []).push({ bus: via, node: id });
+      }
     }
   };
 
@@ -687,6 +705,7 @@
         return !!s.pre === pre;
       }).map(function(s) {
         return { uid: s.uid, bus: trackMap[s.to].srcBus, gain: s.gain,
+                 toMain: s.to === 'main',
                  // The strip has muted what a later tap hears already.
                  mute: pre ? s.mute : 0 };
       });
@@ -825,6 +844,14 @@
       // handing back a stem that is missing most of the music.
       if (track.width > 2) folded.push(names[i]);
       var outCh = STEM_OUT_BASE + 2 * i;
+      (track.mainSends || []).forEach(function(s) {
+        sonic.send('/s_new', '__busRouter', sonic.nextNodeId(), 3, s.node,
+          'inBus', s.bus, 'outBus', outCh, 'gain', 1);
+      });
+      if (track.stemPost === false) {
+        layout.push({ name: names[i], ch: [outCh, outCh + 1] });
+        continue;
+      }
       var tapId = sonic.nextNodeId();
       sonic.send('/s_new', '__busRouter', tapId, 3, track.routerNode,
         'inBus', track.postBus != null ? track.postBus : track.fxBus,
@@ -920,6 +947,7 @@
   }
 
   proto.setupControlEnvelopes = async function(controlData, scoreGroupId) {
+    this._loopPieceDur = null;
     if (!controlData || !controlData.descriptors || controlData.descriptors.length === 0) {
       this._controlBusMap = [];
       return;
@@ -983,6 +1011,9 @@
         startFrame: startFrame,
         numFrames: numFrames,
         defName: desc.smooth ? '__klEnvSmooth' : '__klEnvCtrl',
+        // A curve of the desk moves nodes that live as long as the piece, so
+        // it hooks them up itself (_sendControlItem) and needs no event.
+        desk: !!desc.smooth,
         firstValue: firstValue,
         holdValue: holdValue,
         controlGroupId: ctrlGid
@@ -1028,6 +1059,10 @@
   };
 
   proto._sendControlItem = function(cm, ntp, cycleIndex) {
+    // A curve that begins after the last note has its place in the ring-out.
+    // A loop has none: there it would land on top of a later cycle.
+    if (cm.desk && this._loopPieceDur != null
+        && cm.start >= this._loopPieceDur - 1e-9) return;
     var bus = this._controlBusForCycle(cm, cycleIndex);
     // A loop re-spawn finds its bus holding a stale level (the end of the
     // envelope two cycles back, or whatever a recycled bus last held).
@@ -1048,6 +1083,15 @@
     var bundle = globalThis.SuperSonic.osc.encodeSingleBundle(ntp, '/s_new', args);
     this._sendScheduled(ntp, bundle);
     cm.nodeId = ctrlNodeId;
+    if (!cm.desk) return;
+    for (var i = 0; i < cm.targets.length; i++) {
+      var node = this.nodeMap.get(cm.targets[i].id);
+      if (node == null) continue;     // a send that solo has switched off
+      for (var j = 0; j < cm.params.length; j++) {
+        this._sendScheduled(ntp, globalThis.SuperSonic.osc.encodeSingleBundle(
+          ntp, '/n_map', [node, cm.params[j], bus]));
+      }
+    }
   };
 
   // Loop playback only: one 'ctrlHold' plan item per envelope target. In
@@ -1061,11 +1105,12 @@
   // the cycle. Every envelope span lies within the piece, so the item
   // always lands before cycle k+1 rewrites the bus.
   proto._controlHoldItems = function(pieceDur, cycleDur) {
+    this._loopPieceDur = pieceDur;    // only a looping play comes here
     if (!this._controlBusMap || this._controlBusMap.length === 0) return [];
     var items = [];
     for (var i = 0; i < this._controlBusMap.length; i++) {
       var cm = this._controlBusMap[i];
-      if (!cm.targets) continue;
+      if (!cm.targets || cm.desk) continue;
       var notBefore = cm.start + cm.dur - cycleDur;
       for (var j = 0; j < cm.targets.length; j++) {
         var tgt = cm.targets[j];
@@ -1088,7 +1133,7 @@
     var mappings = null;
     for (var i = 0; i < this._controlBusMap.length; i++) {
       var cm = this._controlBusMap[i];
-      if (!cm.targets) continue;
+      if (!cm.targets || cm.desk) continue;
       for (var j = 0; j < cm.targets.length; j++) {
         var tgt = cm.targets[j];
         if (!tgt) continue;

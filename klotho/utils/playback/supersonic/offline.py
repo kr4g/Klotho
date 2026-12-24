@@ -70,7 +70,8 @@ class _Stream:
         parent, src, fx = (self.new_node() for _ in range(3))
         track = {'parent': parent, 'src': src, 'fx': fx, 'width': width,
                  'src_bus': self.audio_bus(width),
-                 'fx_bus': self.audio_bus(width), 'post_bus': None}
+                 'fx_bus': self.audio_bus(width), 'post_bus': None,
+                 'main_sends': []}
         self.send('/g_new', parent, 1, score_group)
         self.send('/g_new', src, 0, parent)
         self.send('/g_new', fx, 3, src)
@@ -87,7 +88,7 @@ class _Stream:
         for k in mixer.get('keys') or ():
             bus = key_buses[k['fx']] = self.audio_bus()
             key_taps.setdefault(k['from'], []).append(
-                (k['uid'], bus, 1, k.get('mute') or 0))
+                (k['uid'], bus, 1, k.get('mute') or 0, False))
 
         spatial = (meta.get('spatial') or {})
         widths = {n: t['width'] for n, t in (spatial.get('tracks') or {}).items()}
@@ -128,8 +129,11 @@ class _Stream:
                       'gain', 1.0)
         tracks.setdefault('default', main)
         self.tracks = tracks
-        self.stem_names = [n for n in declared
-                           if n not in strips or strips[n]['out'] == 'main']
+        for n in declared:
+            tracks[n]['stem_post'] = n not in strips or bool(
+                strips[n]['out'] == 'main' and strips[n]['direct'])
+        self.stem_names = [n for n in declared if tracks[n]['stem_post']
+                           or tracks[n]['main_sends']]
 
     @staticmethod
     def _decoder(spatial, widths, main_width, names):
@@ -192,14 +196,21 @@ class _Stream:
         return node
 
     def _taps(self, track, bus, taps):
-        for uid, to, gain, mute in taps:
+        for uid, to, gain, mute, to_main in taps:
+            via = self.audio_bus() if to_main else to
             self._desk_node(track['parent'], uid, '__klSend', [
-                'inBus', bus, 'outBus', to, 'gain', gain, 'mute', mute])
+                'inBus', bus, 'outBus', via, 'gain', gain, 'mute', mute])
+            if to_main:
+                node = self.new_node()
+                self.send('/s_new', '__busRouter', node, 1, track['parent'],
+                          'inBus', via, 'outBus', to, 'gain', 1)
+                track['main_sends'].append((via, node))
 
     def _strip(self, track, strip, sends, tracks):
         post = track['post_bus'] = self.audio_bus()
         self._taps(track, track['fx_bus'], [
-            (s['uid'], tracks[s['to']]['src_bus'], s['gain'], s['mute'])
+            (s['uid'], tracks[s['to']]['src_bus'], s['gain'], s['mute'],
+             s['to'] == 'main')
             for s in sends if s['pre']])
         out = tracks[strip['out']]['src_bus'] if strip['out'] else 0
         track['router'] = self._desk_node(
@@ -208,18 +219,24 @@ class _Stream:
                 *(x for k in ('gain', 'pan', 'width', 'law', 'mute', 'direct')
                   for x in (k, strip[k]))])
         self._taps(track, post, [
-            (s['uid'], tracks[s['to']]['src_bus'], s['gain'], 0)
+            (s['uid'], tracks[s['to']]['src_bus'], s['gain'], 0,
+             s['to'] == 'main')
             for s in sends if not s['pre']])
 
     def setup_stems(self, channel=2):
         for name in self.stem_names:
             t = self.tracks[name]
-            bus = t['post_bus'] if t['post_bus'] is not None else t['fx_bus']
-            self.send('/s_new', _router(t['width']), self.new_node(), 3,
-                      t['router'], 'inBus', bus, 'outBus', channel,
-                      'gain', 1.0)
+            for via, node in t['main_sends']:
+                self.send('/s_new', '__busRouter', self.new_node(), 3, node,
+                          'inBus', via, 'outBus', channel, 'gain', 1)
             self.stems.append((name, channel, t['width']))
             channel += t['width']
+            if not t['stem_post']:
+                continue
+            bus = t['post_bus'] if t['post_bus'] is not None else t['fx_bus']
+            self.send('/s_new', _router(t['width']), self.new_node(), 3,
+                      t['router'], 'inBus', bus,
+                      'outBus', channel - t['width'], 'gain', 1.0)
 
     # -- curves ------------------------------------------------------------
 
@@ -255,6 +272,12 @@ class _Stream:
                   'bufnum', c['buffer'], 'bus', c['bus'], 'dur', c['dur'],
                   'startFrame', c['first'], 'numFrames', c['frames'],
                   at=c['start'])
+        if c.get('smooth'):
+            for t in c['targets']:
+                if t['id'] in self.nodes:
+                    for param in c['pfields']:
+                        self.send('/n_map', self.nodes[t['id']], param,
+                                  c['bus'], at=c['start'])
 
     # -- events ------------------------------------------------------------
 
@@ -314,7 +337,7 @@ class _Stream:
             self._release(e, node, name)
         for c in curves:
             begins = c['ids'].get(e['id'])
-            if begins is None:
+            if begins is None or c.get('smooth'):
                 continue
             if kind == 'set' and abs(begins - start) > 1e-6:
                 continue
