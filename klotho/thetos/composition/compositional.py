@@ -4646,11 +4646,18 @@ class CompositionalUnit(TemporalUnit):
         A baked envelope keeps a silenced note, and nothing under it moves.
         """
         for env_id, desc in list(self._control_envelopes.items()):
-            # A silenced note keeps its place: resolving skips rests, and it is
-            # under the envelope again when it sounds again.
-            governed = (desc["leaf_subset"] if desc["leaf_subset"] is not None
-                        else self._rt.subtree_leaves(desc["anchor_node"]))
-            if not self._leaf_subset_intersects(governed, affected_leaves):
+            touched = False
+            if desc["leaf_subset"] is not None:
+                if self._leaf_subset_intersects(desc["leaf_subset"], affected_leaves):
+                    desc["leaf_subset"] = self._leaf_subset_subtract(
+                        desc["leaf_subset"], affected_leaves
+                    )
+                    touched = True
+            else:
+                anchor_leaves = set(self._rt.subtree_leaves(desc["anchor_node"]))
+                if anchor_leaves.intersection(affected_leaves):
+                    touched = True
+            if not touched:
                 continue
             if not self._resolve_control_envelope_leaves(desc):
                 warnings.warn(
@@ -4728,8 +4735,6 @@ class CompositionalUnit(TemporalUnit):
             {mapping[n] for n in leaves if n in mapping},
             {mapping[n]: mapping[h] for n, h in heads.items()
              if n in mapping and h in mapping})
-        self._grew_under = {mapping[n]: overlays for n, overlays
-                            in self._grew_under.items() if n in mapping}
         self._remap_bind_memo(mapping)
         self._remap_slur_specs(mapping)
         self._remap_control_envelopes(mapping)
@@ -4763,19 +4768,15 @@ class CompositionalUnit(TemporalUnit):
     #: For a unit saved before this was kept: every note counts as new.
     _surface_before = (frozenset(), {})
 
-    #: ``{group: {overlay, ...}}`` for every group that was a single note under
-    #: a slur ``('slur', id)`` or an envelope ``('envelope', id)`` when it
-    #: grew. The overlay was drawn over that note whole, so whatever else
-    #: grows there is under it too, at the edges as well.
-    _grew_under = {}
-
-    def _record_growth(self, group, overlay):
-        self._grew_under = {**self._grew_under, group:
-                            self._grew_under.get(group, frozenset()) | {overlay}}
-
     def _read_surface(self):
-        """The leaves, and the head of every tie continuation among them."""
-        return (set(self._rt.leaf_nodes),
+        """The sounding leaves, and the head of every tie continuation.
+
+        A rest does not count: a note silenced under an overlay and sounded
+        again is new to it, and joins as a new note there would.
+        """
+        rx = self._rt._rx
+        return ({n for n in self._rt.leaf_nodes
+                 if rx.get_node_data(n).get('proportion', 1) >= 0},
                 {tail: group[0] for group in self._rt.tie_groups
                  for tail in group[1:]})
 
@@ -4827,7 +4828,6 @@ class CompositionalUnit(TemporalUnit):
                     members.append(target)
                     held[target] = slur_id
                 else:
-                    self._record_growth(target, ('slur', slur_id))
                     members.extend(self._rt.subtree_leaves(target))
             resolved[slur_id] = members
 
@@ -4892,8 +4892,7 @@ class CompositionalUnit(TemporalUnit):
                 [n for n in kept if n in leaf_index], leaf_index,
                 eligible=self._growth_eligible(
                     mapping[n] for n in self._slur_specs[slur_id]['leaf_nodes']
-                    if n in mapping),
-                overlay=('slur', slur_id))
+                    if n in mapping))
             # Tie groups are atomic for slur membership (07_TIES_CHARTER
             # sect 8): a continuation is part of the head's sound and can
             # never be a member. ``apply_slur`` snaps; this heal never did,
@@ -4958,13 +4957,12 @@ class CompositionalUnit(TemporalUnit):
             )
 
     def _growth_eligible(self, authored):
-        """``(eligible, tails)``: the notes an edit may hand an overlay as
-        growth, and those among them that were under it all along.
+        """The notes an edit may hand an overlay as growth.
 
         The notes it placed: those ``move_subtree`` says it carried, or, for
-        every other edit, the ones that were not on the surface before it.
-        The notes the overlay held before it (``authored``, its pre-edit
-        members, by the ids they have now), and the tie tails of those as the surface
+        every other edit, the ones that were not sounding before it. The
+        notes the overlay held before it (``authored``, its pre-edit members,
+        by the ids they have now), and the tie tails of those as the surface
         stood before the edit: "already under this overlay" is the half a
         set of placed leaves cannot say.
 
@@ -4987,12 +4985,12 @@ class CompositionalUnit(TemporalUnit):
         authored = tuple(authored or ())
         eligible = set(placed).union(authored)
         authored_set = set(authored)
-        tails = {continuation
-                 for continuation, head in heads_before.items()
-                 if head in authored_set}
-        return eligible | tails, tails
+        eligible.update(continuation
+                        for continuation, head in heads_before.items()
+                        if head in authored_set)
+        return eligible
 
-    def _absorb_leaves_grown_inside(self, members, leaf_index, eligible, overlay):
+    def _absorb_leaves_grown_inside(self, members, leaf_index, eligible=None):
         """Take in a leaf that appeared INSIDE music this overlay covers.
 
         Used by BOTH overlays. The arc language below is written for slurs
@@ -5068,11 +5066,8 @@ class CompositionalUnit(TemporalUnit):
         brackets happened to fall -- which is the exact failure this whole
         chunk exists to remove.
         """
-        groups = {n for n, overlays in self._grew_under.items()
-                  if overlay in overlays}
-        if not members or (len(members) < 2 and not groups):
+        if len(members) < 2:
             return members
-        eligible, tails = eligible
         head_of = {}
         for group in self._rt.tie_groups:
             for continuation in group[1:]:
@@ -5155,12 +5150,7 @@ class CompositionalUnit(TemporalUnit):
         # which reorders leaves that already existed and can leave a note the
         # composer did not select BETWEEN members (SLUR-A2), says what it
         # carried; every other edit is compared with the surface before it.
-        #
-        # Newness alone does not open the edges: a note added beside a slurred
-        # pair is new and was not selected. What opens them is ``groups``, the
-        # groups that were one member of this overlay before they grew
-        # (ABSORB-1): three notes added one by one under a slurred note are
-        # what that note became, wherever in the arc it stood.
+        # ABSORB-1 is still open: that surface is what closing it needs.
         newcomers = []
         # ``subtree_leaves`` memoized per parent: the scan is over every
         # leaf, but a parent's leaves are walked once, which is what the
@@ -5173,21 +5163,14 @@ class CompositionalUnit(TemporalUnit):
             # this overlay was already sounding, outside it, before the
             # edit: the composer saw it and did not select it, so it is
             # never growth. Judged at the head -- a tie group is one note
-            if head_of.get(leaf, leaf) not in eligible:
+            if (eligible is not None
+                    and head_of.get(leaf, leaf) not in eligible):
                 continue
             parent = self._rt.parent(leaf)
             if parent is None:
                 continue
-            # Emptied, and one note again; or cut loose from the member it was
-            # tied to, by a rest between them.
-            if leaf in groups or (leaf in tails and leaf not in head_of):
-                newcomers.append(leaf)
-                continue
             if not low < i < high:
-                while parent is not None and parent not in groups:
-                    parent = self._rt.parent(parent)
-                if parent is None:
-                    continue
+                continue
             siblings = sounding_under.get(parent)
             if siblings is None:
                 siblings = [n for n in self._rt.subtree_leaves(parent)
@@ -5343,11 +5326,8 @@ class CompositionalUnit(TemporalUnit):
                 target = mapping.get(n)
                 if target is None:
                     continue
-                if target in leaf_index:
-                    grown = (target,)
-                else:
-                    self._record_growth(target, ('envelope', env_id))
-                    grown = self._rt.subtree_leaves(target)
+                grown = ((target,) if target in leaf_index
+                         else tuple(self._rt.subtree_leaves(target)))
                 for g in grown:
                     if g in leaf_index and g not in seen:
                         seen.add(g)
@@ -5400,8 +5380,7 @@ class CompositionalUnit(TemporalUnit):
             moved = self._absorb_leaves_grown_inside(
                 moved, leaf_index,
                 eligible=self._growth_eligible(
-                    mapping[n] for n in desc["leaf_subset"] if n in mapping),
-                overlay=('envelope', env_id))
+                    mapping[n] for n in desc["leaf_subset"] if n in mapping))
             # the helper appends newcomers, so time order is settled HERE,
             # after it -- exactly as the slur half settles it after snapping
             moved.sort(key=leaf_index.__getitem__)
@@ -6144,7 +6123,6 @@ class CompositionalUnit(TemporalUnit):
         c._bind_active = set()
         c._type = self._type
         c._rt = self._rt.structural_clone()
-        c._grew_under = self._grew_under
         c._real_times = {}
         c._beat = self._beat
         c._bpm = self._bpm

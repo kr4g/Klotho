@@ -55,3 +55,14 @@ def test_a_child_put_between_others_brings_its_fields():
     child = tree.insert_child(tree.root, 1, amp=0.9)
     assert [tree.get_pfield(n, 'amp') for n in tree.successors(tree.root)] == [None, 0.9, None]
     assert tree.get_pfield(child, 'amp') == 0.9
+
+
+@pytest.mark.parametrize('put', ['graft_subtree', 'add_subtree'])
+def test_a_plain_tree_put_in_brings_its_fields(put):
+    from klotho.topos.graphs import Tree
+    figure = Tree(1, (1, 1))
+    figure.set_node_data(1, amp=0.4)
+    tree = ParameterTree(1, (1, 1))
+    getattr(tree, put)(1, figure)
+    assert tree.pfields == ['amp']
+    assert [tree.get_pfield(n, 'amp') for n in tree.leaf_nodes].count(0.4) == 1

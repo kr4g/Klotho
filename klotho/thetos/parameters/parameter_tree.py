@@ -1080,6 +1080,27 @@ class ParameterTree(ParameterApiMixin, Tree):
         self._param_layer._pfields.update(
             k for k in names if k != 'label' and not is_mfield_storage_key(k))
 
+    def _register_figure(self, figure):
+        """The fields of a plain tree put in, but not what its layers own."""
+        if getattr(figure, '_param_layer', None) is not None:
+            return
+        owned = {k for layer in figure.layers
+                 for k in (*layer.owned_keys, *layer.derived_keys)}
+        self._register_node_data(
+            {k for n in figure.nodes for k in dict(figure.nodes[n])} - owned)
+
+    def graft_subtree(self, target_node, subtree, mode='replace'):
+        """See :meth:`ParameterApiMixin.graft_subtree`."""
+        result = super().graft_subtree(target_node, subtree, mode)
+        self._register_figure(subtree)
+        return result
+
+    def add_subtree(self, parent, subtree):
+        """Attach a subtree (see :meth:`Tree.add_subtree`)."""
+        result = super().add_subtree(parent, subtree)
+        self._register_figure(subtree)
+        return result
+
     def add_child(self, parent, **attr):
         """Add a child with these fields (see :meth:`Tree.add_child`)."""
         child = super().add_child(parent, **attr)

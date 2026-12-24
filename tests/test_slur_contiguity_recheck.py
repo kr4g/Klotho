@@ -431,9 +431,9 @@ def test_a_move_refuses_only_notes_the_composer_left_out():
             uc._rt.move_subtree(node, new_parent)
             # the identical structural edit, announced with no placement
             super(CompositionalTree, blind._rt).move_subtree(node, new_parent)
-            # ...and with no memory of which notes were there, which every edit
+            # ...and with no memory of the surface before it, which every edit
             # is otherwise compared with
-            blind._surface_before = (set(), blind._surface_before[1])
+            blind._surface_before = (set(), {})
             blind._rt._announce_leaf_surface_change()
         assert tuple(blind._rt.leaf_nodes) == tuple(uc._rt.leaf_nodes)
         carried = set(uc._rt.subtree_leaves(node))

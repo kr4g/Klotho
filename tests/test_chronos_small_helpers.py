@@ -190,6 +190,7 @@ def test_the_type_of_a_tuple(prolatio, label):
     ('r', lambda u: u.make_sounding(u._rt.leaf_nodes[0]), 'DURATION'),
     ('p', lambda u: u.subdivide(u._rt.leaf_nodes[0], (1, 1)), 'SUBDIVISION'),
     ('p', lambda u: u.make_rest(u._rt.leaf_nodes[0]), 'SUBDIVISION'),
+    ('p', lambda u: u._rt.set_node_data(u._rt.leaf_nodes[1], tied=True), 'SUBDIVISION'),
     ('p', lambda u: None, 'PULSE'),
 ])
 @pytest.mark.parametrize('cls', ['TemporalUnit', 'CompositionalUnit'])
