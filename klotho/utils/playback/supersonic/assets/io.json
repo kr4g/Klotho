@@ -287,6 +287,82 @@
       }
     ]
   },
+  "__klEnvSmooth": {
+    "ins": 0,
+    "outs": 1,
+    "reads": [],
+    "writes": [
+      {
+        "ugen": "Out",
+        "rate": "control",
+        "channels": 1
+      }
+    ]
+  },
+  "__klMix": {
+    "ins": 2,
+    "outs": 2,
+    "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      },
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      }
+    ],
+    "writes": [
+      {
+        "ugen": "Out",
+        "rate": "audio",
+        "channels": 2
+      }
+    ]
+  },
+  "__klSend": {
+    "ins": 2,
+    "outs": 2,
+    "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      }
+    ],
+    "writes": [
+      {
+        "ugen": "Out",
+        "rate": "audio",
+        "channels": 2
+      }
+    ]
+  },
+  "__klStrip": {
+    "ins": 2,
+    "outs": 2,
+    "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      }
+    ],
+    "writes": [
+      {
+        "ugen": "Out",
+        "rate": "audio",
+        "channels": 2
+      },
+      {
+        "ugen": "Out",
+        "rate": "audio",
+        "channels": 2
+      }
+    ]
+  },
   "__spatialArrayOut1": {
     "ins": 1,
     "outs": 1,
@@ -647,6 +723,29 @@
       }
     ]
   },
+  "kl_comp": {
+    "ins": 2,
+    "outs": 2,
+    "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      },
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      }
+    ],
+    "writes": [
+      {
+        "ugen": "ReplaceOut",
+        "rate": "audio",
+        "channels": 2
+      }
+    ]
+  },
   "kl_delay": {
     "ins": 2,
     "outs": 2,
@@ -669,6 +768,29 @@
     "ins": 2,
     "outs": 2,
     "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      }
+    ],
+    "writes": [
+      {
+        "ugen": "ReplaceOut",
+        "rate": "audio",
+        "channels": 2
+      }
+    ]
+  },
+  "kl_duck": {
+    "ins": 2,
+    "outs": 2,
+    "reads": [
+      {
+        "ugen": "In",
+        "rate": "audio",
+        "channels": 2
+      },
       {
         "ugen": "In",
         "rate": "audio",

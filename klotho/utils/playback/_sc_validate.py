@@ -164,12 +164,24 @@ def validate_sc_meta(meta):
         for track_name, chain in inserts.items():
             if not isinstance(chain, list):
                 raise AssemblyValidationError(f"meta.inserts['{track_name}'] must be a list")
-            for j, spec in enumerate(chain):
-                if not isinstance(spec, dict):
-                    raise AssemblyValidationError(f"meta.inserts['{track_name}'][{j}] must be a dict")
-                for required in ('uid', 'defName', 'args'):
-                    if required not in spec:
-                        raise AssemblyValidationError(f"meta.inserts['{track_name}'][{j}] missing '{required}'")
+            _check_chain(chain, f"meta.inserts['{track_name}']")
+
+
+def _check_chain(chain, where):
+    for j, spec in enumerate(chain):
+        at = f"{where}[{j}]"
+        if not isinstance(spec, dict):
+            raise AssemblyValidationError(f"{at} must be a dict")
+        if 'parallel' in spec:
+            branches = spec.get('branches')
+            if not isinstance(branches, list) or not branches:
+                raise AssemblyValidationError(f"{at} has no branches")
+            for k, branch in enumerate(branches):
+                _check_chain(branch.get('chain') or (), f"{at}.branches[{k}]")
+            continue
+        for required in ('uid', 'defName', 'args'):
+            if required not in spec:
+                raise AssemblyValidationError(f"{at} missing '{required}'")
 
 
 # Once-per-process dedupe, mirroring converters._event_fyi. Playback always

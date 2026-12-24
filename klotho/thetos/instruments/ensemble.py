@@ -13,6 +13,9 @@ from .synthdef import _TR808_TOM_TUNINGS
 def _copy_inserts_with_fresh_uids(inserts):
     result = []
     for ins in inserts:
+        if hasattr(ins, 'with_fresh_uids'):  # Parallel: copy what is inside
+            result.append(ins.with_fresh_uids(_copy_inserts_with_fresh_uids))
+            continue
         new_ins = copy.copy(ins)
         new_ins._uid = uuid4().hex[:12]
         result.append(new_ins)
@@ -525,7 +528,8 @@ class Ensemble:
         family : str
             Must be an existing family name.
         inserts : list of Effect
-            The insert FX chain.
+            The insert FX chain; may contain
+            :class:`~klotho.thetos.composition.mixer.Parallel` sections.
 
         Returns
         -------
@@ -535,7 +539,7 @@ class Ensemble:
         if family not in self._families:
             raise KeyError(f"Family '{family}' not found")
         for ins in inserts:
-            if not isinstance(ins, Effect):
+            if not (isinstance(ins, Effect) or hasattr(ins, 'with_fresh_uids')):
                 raise TypeError(f"Expected Effect, got {type(ins).__name__}")
         self._family_inserts[family] = list(inserts)
         return self
@@ -683,7 +687,8 @@ class Ensemble:
             inserts = self._family_inserts.get(fname)
             if inserts:
                 note = 'fx: ' + ' &rarr; '.join(
-                    getattr(fx, 'defName', fx.name) for fx in inserts)
+                    getattr(fx, 'defName', None) or getattr(fx, 'name', 'parallel')
+                    for fx in inserts)
             rows.append((fname, [entry(n) for n in names], note))
         if self._ungrouped:
             rows.append(('ungrouped', [entry(n) for n in self._ungrouped], None))

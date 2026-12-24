@@ -13,6 +13,7 @@ from . import spatial
 from .parameters import ParameterTree, ParameterField, Bind
 from .instruments import Instrument, Effect, SynthDefInstrument, SynthDefFX, Kit, SynthDefKit, Ensemble
 from .composition import CompositionalUnit, Parametron, Score, ScoreItem, Event, EventItem
+from .composition import Parallel, dry, pre, over
 from .spatial import SpeakerArray, BinauralCoefficients
 from klotho.types import frequency, cent, midicent, midi, amplitude, decibel, real_onset, real_duration, metric_onset, metric_duration
 
@@ -36,6 +37,10 @@ __all__ = [
     'ScoreItem',
     'Event',
     'EventItem',
+    'Parallel',
+    'dry',
+    'pre',
+    'over',
     'SpeakerArray',
     'BinauralCoefficients',
     'frequency', 

@@ -70,6 +70,36 @@
     "startFrame": 0.0,
     "numFrames": 512.0
   },
+  "__klEnvSmooth": {
+    "bufnum": 0.0,
+    "bus": 0.0,
+    "dur": 1.0,
+    "startFrame": 0.0,
+    "numFrames": 512.0
+  },
+  "__klMix": {
+    "dryBus": 0.0,
+    "wetBus": 0.0,
+    "outBus": 0.0,
+    "mix": 0.5
+  },
+  "__klSend": {
+    "inBus": 0.0,
+    "outBus": 0.0,
+    "gain": 1.0,
+    "mute": 0.0
+  },
+  "__klStrip": {
+    "inBus": 0.0,
+    "outBus": 0.0,
+    "postBus": 0.0,
+    "gain": 1.0,
+    "pan": 0.0,
+    "width": 1.0,
+    "law": 0.0,
+    "mute": 0.0,
+    "direct": 1.0
+  },
   "__spatialArrayOut1": {
     "inBus": 0.0,
     "outBus": 2.0,
@@ -184,6 +214,18 @@
     "mix": 1.0,
     "gain": 1.0
   },
+  "kl_comp": {
+    "inBus": 0.0,
+    "outBus": 0.0,
+    "keyBus": -1.0,
+    "thresh": 0.1,
+    "ratio": 4.0,
+    "attackTime": 0.005,
+    "releaseTime": 0.1,
+    "makeup": 1.0,
+    "mix": 1.0,
+    "gain": 1.0
+  },
   "kl_delay": {
     "inBus": 0.0,
     "outBus": 0.0,
@@ -197,6 +239,17 @@
     "inBus": 0.0,
     "outBus": 0.0,
     "dist": 0.5,
+    "mix": 1.0,
+    "gain": 1.0
+  },
+  "kl_duck": {
+    "inBus": 0.0,
+    "outBus": 0.0,
+    "keyBus": 0.0,
+    "depth": 0.8,
+    "thresh": 0.05,
+    "attackTime": 0.005,
+    "releaseTime": 0.2,
     "mix": 1.0,
     "gain": 1.0
   },

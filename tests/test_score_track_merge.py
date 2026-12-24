@@ -232,10 +232,16 @@ class TestTheWidthCheckNoLongerSlipsThrough:
 
 
 class TestTheRefusalsThatStay:
-    def test_a_non_main_track_still_cannot_be_re_registered(self):
-        s = Score().track('pads')
-        with pytest.raises(ValueError, match="already exists"):
-            s.track('pads')
+    def test_any_track_merges_the_way_main_does(self):
+        """Re-running a notebook cell declares the same track; it used to
+        raise for every track but main."""
+        fx = SynthDefFX('kl_reverb')
+        s = Score().track('pads', inserts=[fx])
+        s.track('pads', gain=0.5)
+        assert s.tracks['pads']['inserts'] == [fx]
+        s.track('pads', inserts=[])
+        assert s.tracks['pads']['inserts'] == []
+        assert s.tracks['pads']['mixer']['gain'].rest == 0.5
 
     def test_an_insert_owned_by_another_track_is_still_refused(self):
         fx = SynthDefFX('kl_reverb')

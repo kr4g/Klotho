@@ -503,6 +503,7 @@ def lower_compositional_ir_to_sc_assembly(
         instrument = obj.get_instrument(event.node_id)
 
         if _is_insert_instrument(instrument):
+            from klotho.thetos.composition.mixer import is_moving
             voice_events = lower_event_ir_to_voice_events(event, step_index=step_idx)
             for voice_event in voice_events:
                 voice_start = voice_event["start"] - time_offset if animation else voice_event["start"]
@@ -510,7 +511,10 @@ def lower_compositional_ir_to_sc_assembly(
                 # pfields no longer share its storage, so a key named
                 # 'group' in this dict is a synth control the composer
                 # asked for. See ``mfield_storage_key``.
-                voice_pfields = dict(voice_event["pfields"])
+                # A setting the effect was built with as a curve is the
+                # desk's to move (mixer_lowering); the unit says nothing on it.
+                voice_pfields = {k: v for k, v in voice_event["pfields"].items()
+                                 if not is_moving(v)}
                 voice_pfields = coerce_sc_pfield_values(voice_pfields)
                 _warn_unknown_pfields(
                     getattr(instrument, 'defName', None), voice_pfields, manifest

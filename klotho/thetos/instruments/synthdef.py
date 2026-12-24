@@ -213,13 +213,37 @@ class SynthDefFX(Effect):
     defName : str
         SuperCollider SynthDef name (e.g. ``"__reverb"``).
     **initial_args
-        Initial parameter values set on the node at creation time.
+        Initial parameter values set on the node at creation time.  Any of
+        them may be a curve instead of a number: an ``Envelope``, a function
+        of seconds, or either laid over part of the score with ``over(...)``.
+
+        ``key='kick'`` names the track an effect listens to besides its own
+        (``kl_duck``, ``kl_comp``, and any effect with a ``keyBus`` control).
+
+    Examples
+    --------
+    >>> SynthDefFX('kl_duck', key='kick', depth=0.6)
+    >>> SynthDefFX('kl_lpf', freq=over(Envelope([200, 4000]), 'verse'))
     """
 
     def __init__(self, defName, **initial_args):
         defName = canonical_def_name(defName)
+        # A text value is a track name; a number is a control a composer's
+        # own SynthDef happens to call ``key``.
+        key = initial_args.pop('key') if isinstance(
+            initial_args.get('key'), str) else None
+        # A list is one setting with several curves; a tuple would be read as
+        # one value for each voice of a chord wherever pfields are lowered.
+        initial_args = {k: list(v) if isinstance(v, tuple) else v
+                        for k, v in initial_args.items()}
         super().__init__(name=defName, pfields=initial_args)
         self._defName = defName
+        self._key = key
+
+    @property
+    def key(self):
+        """str or None : Track this effect listens to besides its own."""
+        return self._key
 
     @property
     def defName(self):

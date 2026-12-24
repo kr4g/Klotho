@@ -1069,9 +1069,10 @@ def _refuse_broken_main_chain(score, spatial) -> None:
     """
     built = _main_chain_width(spatial)
     declared = spatial.get('main')
-    inserts = tuple(
+    from klotho.thetos.composition.mixer import iter_effects
+    inserts = tuple(iter_effects(
         ((getattr(score, '_tracks', None) or {}).get('main') or {})
-        .get('inserts') or ())
+        .get('inserts') or ()))
 
     narrow_array = declared is not None and declared < built
     damage = next(
@@ -1246,16 +1247,16 @@ def _array_meta(array, labels) -> dict:
     return entry
 
 
-def _build_score_meta(score) -> dict:
+def _build_score_meta(score, solo=None) -> dict:
     """Build the SuperSonic ``meta`` dict (tracks + inserts) for a Score."""
+    from klotho.utils.playback.supersonic.mixer_lowering import (
+        chain_meta, mixer_meta,
+    )
     groups = [name for name in score._tracks if name != "main"]
     inserts: dict[str, list] = {}
     for name, track_data in score._tracks.items():
         if track_data["inserts"]:
-            inserts[name] = [
-                {"uid": ins.uid, "defName": ins.defName, "args": ins.args}
-                for ins in track_data["inserts"]
-            ]
+            inserts[name] = chain_meta(track_data["inserts"], name, score)
     meta: dict = {}
     if groups:
         meta["groups"] = groups
@@ -1268,6 +1269,13 @@ def _build_score_meta(score) -> dict:
     spatial = _build_spatial_meta(score)
     if spatial:
         meta["spatial"] = spatial
+    # Omitted when unused, for the same reason.
+    mixer = mixer_meta(score, solo)
+    if mixer:
+        meta["mixer"] = mixer
+        # The scheduler's cue that this payload has tracks to build, also
+        # when the only one is main.
+        meta.setdefault("groups", [])
     return meta
 
 
@@ -1282,8 +1290,13 @@ def _build_score_control_data(control_descriptors, block_size):
 
     blocks = []
     serializable: list[dict] = []
+    # Curves of the desk bring their own samples, as many as their length
+    # needs. They go last, so that an envelope's block stays where
+    # ``blockIndex * blockSize`` says it is.
+    unit_level = [d for d in control_descriptors if "samples" not in d]
+    desk_level = [d for d in control_descriptors if "samples" in d]
 
-    for i, desc in enumerate(control_descriptors):
+    for i, desc in enumerate(unit_level):
         env = desc["envelope"]
         total = env.total_time
         # ``curve_window`` is the slice of the curve this descriptor carries.
@@ -1307,6 +1320,21 @@ def _build_score_control_data(control_descriptors, block_size):
             "pfields": desc["pfields"],
             "targets": desc["targets"],
         })
+
+    frame = len(blocks) * block_size
+    for i, desc in enumerate(desk_level, start=len(blocks)):
+        blocks.append(desc["samples"])
+        serializable.append({
+            "blockIndex": i,
+            "startFrame": frame,
+            "numFrames": len(desc["samples"]),
+            "smooth": desc["smooth"],
+            "start": desc["start"],
+            "dur": desc["duration"],
+            "pfields": desc["pfields"],
+            "targets": desc["targets"],
+        })
+        frame += len(desc["samples"])
 
     buffer_data = np.concatenate(blocks)
     return {
@@ -1635,7 +1663,8 @@ def _lower_score_event(item):
     return events
 
 
-def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
+def convert_score_to_sc_events(score, start_time=None, solo=None,
+                               **kwargs) -> dict:
     """Lower every item in a Score to a SuperCollider event payload.
 
     The converter iterates items in insertion order, walks each item's
@@ -1662,6 +1691,8 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
         Shift the earliest event to this time.  When None, only
         timelines that begin at a negative time are shifted (so the
         earliest item starts at 0).
+    solo : str or list of str, optional
+        Tracks to hear alone, through their groups and returns.
     **kwargs
         Reserved for future engine options; unused today.
 
@@ -1674,6 +1705,9 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
     """
     from klotho.chronos.temporal_units.temporal import _reoffset
     from klotho.thetos.instruments.base import reset_kit_rotations
+    from klotho.utils.playback.supersonic.mixer_lowering import (
+        hush_for_solo, mixer_curves,
+    )
 
     # Family round-robin counters (loose-Event lowering) restart per
     # conversion so replaying a score renders identically.
@@ -1702,6 +1736,8 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
                 uc_events, uc_ctrl = _lower_score_uc(uc, item.track)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
+        all_events = hush_for_solo(score, all_events, solo)
+        mixer_curves(score, all_events, control_descriptors, pre_shift)
     finally:
         if pre_shift:
             for item in items:
@@ -1716,17 +1752,23 @@ def convert_score_to_sc_events(score, start_time=None, **kwargs) -> dict:
     _apply_spatial_routing(score, all_events)
 
     if start_time is not None and all_events:
-        shift = float(start_time) - all_events[0]["start"]
+        # The resting values a desk states at 0 are not where the music
+        # begins; the curves are part of it.
+        first = min([e["start"] for e in all_events if not e.get("_rest")]
+                    + [d["start"] for d in control_descriptors])
+        shift = float(start_time) - first
         if shift:
             for ev in all_events:
                 ev["start"] += shift
+                if ev.get("_rest"):
+                    ev["start"] = max(0.0, ev["start"])
             for desc in control_descriptors:
                 desc["start"] += shift
                 for target in desc["targets"]:
                     target["startTime"] += shift
 
     block_size = getattr(score, "_block_size", _DEFAULT_SCORE_BLOCK_SIZE)
-    meta = _build_score_meta(score)
+    meta = _build_score_meta(score, solo)
     control_data = _build_score_control_data(control_descriptors, block_size)
 
     return {
@@ -1860,6 +1902,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
     """
     from klotho.chronos.temporal_units.temporal import _reoffset
     from klotho.utils.playback.supersonic.engine import serialize_control_data
+    from klotho.utils.playback.supersonic.mixer_lowering import mixer_curves
     from klotho.thetos.instruments.base import reset_kit_rotations
 
     # Same reset as convert_score_to_sc_events: keeps play(score) and
@@ -1901,6 +1944,7 @@ def convert_score_to_sc_animation_events(score) -> dict:
                 step_offset += len(uc._rt.leaf_nodes)
                 all_events.extend(uc_events)
                 control_descriptors.extend(uc_ctrl)
+        mixer_curves(score, all_events, control_descriptors, pre_shift)
     finally:
         if pre_shift:
             for item in items:

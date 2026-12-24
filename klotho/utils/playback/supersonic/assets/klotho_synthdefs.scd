@@ -173,7 +173,10 @@ SynthDef(\__klEnvCtrl, { |bufnum=0, bus=0, dur=1, startFrame=0, numFrames=512|
     // freeze at their onset value (freq envelopes played as a static cluster
     // while chase-free params like amp followed theirs). Discrete steps pulse
     // Changed() once per step; the synth's own portamento smooths the glide.
-    var stepFrames = ((numFrames / dur) * 0.03).max(1.0);
+    // Past 15.36 s (512 frames at 30 ms) a step is less than one frame, and
+    // BufRd reads between the frames. Rounding the step up to a whole frame
+    // made a five-minute envelope move only every 0.6 s.
+    var stepFrames = (numFrames / dur) * 0.03;
     var stepped = startFrame + (((phase - startFrame) / stepFrames).floor * stepFrames);
     Out.kr(bus, BufRd.kr(1, bufnum, stepped, interpolation: 2));
 }).writeDefFile(infraDir);

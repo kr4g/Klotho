@@ -23,12 +23,13 @@ FX_NAMES = [
     'chip_echo', 'chip_downSampler', 'chip_chorusLite', 'chip_pulseDuck',
 ]
 #: The infra defs that are NOT members of a width family: the stock
-#: 2-channel router, its monitoring twin, the chain limiter and the
-#: control-envelope writer.  Note ``__busRouter`` is a different def from
+#: 2-channel router, its monitoring twin, the chain limiter, the
+#: two control-envelope writers and the desk's strip, send and crossfade.  Note ``__busRouter`` is a different def from
 #: ``__busRouter2`` -- same shape, separate blob, and the family's name
 #: parser must not read the bare one as a width.
 FIXED_INFRA_NAMES = ['__busRouter', '__busRouterMonitor', '__chainLimiter',
-                     '__klEnvCtrl']
+                     '__klEnvCtrl', '__klEnvSmooth', '__klMix', '__klSend',
+                     '__klStrip']
 INFRA_NAMES = FIXED_INFRA_NAMES        # kept: older tests import this name
 
 #: Every infra def the tree should hold, derived from the shipped width set
@@ -50,8 +51,8 @@ class TestKindsMap:
         kinds = load_ss_kinds()
         from collections import Counter
         counts = Counter(kinds.values())
-        assert counts['fx'] == 30
-        assert counts['infra'] == len(EXPECTED_INFRA) == 4 + 3 * 9
+        assert counts['fx'] == 32
+        assert counts['infra'] == len(EXPECTED_INFRA) == 8 + 3 * 9
         assert counts['inst'] >= 70
 
     def test_kind_lookups(self):
@@ -89,7 +90,7 @@ class TestSpatialWidthFamily:
                 assert ss_synth_kind(name) == 'infra', name
 
     def test_no_infra_name_is_an_unrecognized_family_member(self):
-        """An infra def is either one of the four fixed ones or parses as a
+        """An infra def is either one of the fixed ones or parses as a
         family member.  A name that is neither means the parser and the
         assets have drifted apart."""
         for name, kind in load_ss_kinds().items():
