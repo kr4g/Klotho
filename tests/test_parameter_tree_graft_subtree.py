@@ -157,7 +157,8 @@ def test_parameter_tree_replace_node_updates_structure_and_data():
     expected.set_pfields(_node_at_path(expected, tuple()), tempo=100)
     # ``amp`` was registered on the source by the write above; registration
     # is tree-level and outlives the node data the replace discarded.
-    expected.register_pfields(["amp"])
+    # The names the replacement brought are fields too (AF35-11).
+    expected.register_pfields(["amp", "pitch", "velocity"])
     expected._rx[_node_at_path(expected, (2,))].update({"pitch": 64, "velocity": 90})
 
     _assert_parameter_tree_equivalent(source, expected)
