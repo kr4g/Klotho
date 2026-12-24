@@ -33,6 +33,17 @@ def _refuse_non_positive(where: str, arg: str, value) -> ValueError:
   )
 
 
+def _refuse_degree_not_a_ratio(where: str, degree) -> ValueError:
+  """Build the refusal for a degree that cannot be a ratio, only cents."""
+  return ValueError(
+      f"{where} cannot use degree {degree} in interval_type='ratios' (the "
+      f"default): a frequency ratio is a finite number above 0, and no number "
+      f"of equaves brings {degree} into range. If these degrees are cents, pass "
+      f"interval_type='cents'; if they are ratios, the unison is 1 and an "
+      f"interval below it is a fraction such as '2/3'."
+  )
+
+
 def _refuse_degenerate_equave(where: str, equave) -> ValueError:
   """Build the refusal for an equave that cannot walk a value into range."""
   return ValueError(
@@ -126,6 +137,19 @@ def _refuse_costly_reduction(where: str, equave, steps: int, bits) -> ValueError
   )
 
 
+def _refuse_collapsed_float_equave(where: str, equave, max_denominator: int) -> ValueError:
+  """Build the refusal for a float equave above 1 that is so near to 1 that
+  its nearest ratio with a denominator of *max_denominator* or less is 1."""
+  return ValueError(
+      f"{where} cannot reduce by equave={equave!r}: it is above 1 but too "
+      f"close to the unison. A decimal equave is read as the nearest ratio "
+      f"with a denominator of at most {max_denominator:,}, and here that is "
+      f"1/1, which moves nothing. Use a wider equave. In "
+      f"interval_type='ratios' the octave is 2; if the equave is a size in "
+      f"cents, pass interval_type='cents', where the octave is 1200.0."
+  )
+
+
 def _refuse_ratio_equave_in_cents_mode(where: str, equave) -> ValueError:
   """Build the refusal for a ratio written where cents are meant.
 
@@ -168,7 +192,10 @@ def check_reduction_cost(where: str, equave, degrees, interval_type: str = 'rati
       The equave already resolved to the form *interval_type* works in: a
       ``Fraction`` ratio for ``"ratios"``, a cents ``float`` for ``"cents"``.
   degrees : iterable
-      The converted degrees, in the same units as *equave*.
+      The converted degrees, in the same units as *equave*. In ratios mode
+      one float among them makes the caller reduce them all in float
+      arithmetic, where a number never grows: only the step count is bounded
+      then, not the size of an exact result.
   interval_type : str, optional
       ``"ratios"`` or ``"cents"``. Default ``"ratios"``.
   """
@@ -207,6 +234,10 @@ def check_reduction_cost(where: str, equave, degrees, interval_type: str = 'rati
     # rather than the ValueError this function exists to produce.
     raise _refuse_costly_reduction(where, equave, MAX_REDUCTION_STEPS + 1, None)
   steps = int(widest / equave_cents)
+  if any(isinstance(d, float) for d in degrees):
+    if steps > MAX_REDUCTION_STEPS:
+      raise _refuse_costly_reduction(where, equave, steps, None)
+    return
   if steps > MAX_REDUCTION_STEPS:
     raise _refuse_costly_reduction(where, equave, steps, steps * equave_bits)
   if steps * equave_bits > MAX_REDUCTION_BITS:
@@ -668,38 +699,81 @@ def reduce_sequence_relative(sequence: List[Union[Fraction, int, float, str]], e
   
 def fold_interval(interval: Union[Fraction, int, float, str], lower_thresh: Union[Fraction, int, float, str], upper_thresh: Union[Fraction, int, float, str]) -> Fraction:
     """
-    Reflect an interval back inside explicit threshold boundaries.
+    Reflect an interval back and forth between two bounds until it lies inside.
 
-    If the interval exceeds the upper threshold, it is reflected
-    downward by the overshoot distance; if below the lower threshold,
-    it is reflected upward.
+    An interval above the upper bound is reflected down by the interval it
+    overshoots; one below the lower bound is reflected up. The reflection is
+    repeated while the result is still outside, so the answer always lies in
+    ``[lower_thresh, upper_thresh]``. An interval already inside is returned
+    unchanged. The reflections are counted rather than walked, and exact.
 
     Parameters
     ----------
     interval : Fraction, int, float, or str
-        The interval to fold.
+        The interval to fold, above 0.
     lower_thresh : Fraction, int, float, or str
-        Lower boundary.
+        Lower boundary, above 0.
     upper_thresh : Fraction, int, float, or str
-        Upper boundary.
+        Upper boundary, above *lower_thresh*.
 
     Returns
     -------
     Fraction
         The folded interval.
+
+    Raises
+    ------
+    ValueError
+        If *interval* or *lower_thresh* is zero or negative, if
+        *upper_thresh* is not above *lower_thresh*, or if the window is so
+        narrow and the interval so far away that the exact fold would need a
+        number of more than ``MAX_EXACT_REDUCTION_BITS`` bits.
+
+    Examples
+    --------
+    >>> fold_interval('5/2', 1, 2)
+    Fraction(8, 5)
+
+    >>> fold_interval(5, 1, 2)
+    Fraction(5, 4)
     """
-    interval = Fraction(interval)
-    lower_thresh = Fraction(lower_thresh)
-    upper_thresh = Fraction(upper_thresh)
-    
-    if interval > upper_thresh:
-        distance = interval / upper_thresh
-        return upper_thresh / distance
-    elif interval < lower_thresh:
-        distance = lower_thresh / interval
-        return lower_thresh * distance
-    
-    return interval
+    interval = _exact(interval)
+    lower = _exact(lower_thresh)
+    upper = _exact(upper_thresh)
+    for name, value in (('interval', interval), ('lower_thresh', lower)):
+        if value <= 0:
+            raise ValueError(
+                f"fold_interval() needs {name} to be positive, got "
+                f"{name}={_describe_ratio(value)}: an interval is a frequency "
+                f"ratio, and folding divides by it."
+            )
+    if upper <= lower:
+        raise ValueError(
+            f"fold_interval() needs upper_thresh above lower_thresh, got "
+            f"lower_thresh={_describe_ratio(lower)} and "
+            f"upper_thresh={_describe_ratio(upper)}: there is no window "
+            f"between them to fold into."
+        )
+    if lower <= interval <= upper:
+        return interval
+
+    # Two reflections, one about each bound, multiply the interval by
+    # (upper / lower)**2. So the reflections repeat with that period, and one
+    # period above the lower bound is the window followed by its mirror image.
+    period = (upper / lower) ** 2
+    try:
+        x = _walk_by_equave('fold_interval()', interval, period,
+                            lower, lower * period)
+    except ValueError:
+        raise ValueError(
+            f"fold_interval() cannot fold interval={_describe_ratio(interval)} "
+            f"into the window [{_describe_ratio(lower)}, "
+            f"{_describe_ratio(upper)}]: the window is too narrow for an "
+            f"interval this far from it, and the exact result would be too "
+            f"large a number to compute. Use a wider window, or an interval "
+            f"nearer to it."
+        ) from None
+    return x if x <= upper else upper * upper / x
 
 # A float frequency is folded one float multiplication at a time, as it always
 # was, so every result keeps its exact float; the number of steps is counted

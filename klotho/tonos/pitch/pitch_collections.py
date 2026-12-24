@@ -85,8 +85,9 @@ def _resolve_equave(equave: Union[float, Fraction, int, str],
     ValueError
         If the equave cannot be parsed; if it is not above the unison (an
         equave of 1 or less never walks a value into range, so the reduction
-        loop would never end); or, in cents mode, if it is written as a
-        fraction.
+        loop would never end); if it is a float so close to 1 that its nearest
+        ratio within ``MAX_EQUAVE_DENOMINATOR`` is 1; or, in cents mode, if
+        it is written as a fraction.
 
     Examples
     --------
@@ -102,6 +103,7 @@ def _resolve_equave(equave: Union[float, Fraction, int, str],
     3.0
     """
     from ..utils.interval_normalization import (
+        _refuse_collapsed_float_equave,
         _refuse_degenerate_equave,
         _refuse_ratio_equave_in_cents_mode,
     )
@@ -130,6 +132,8 @@ def _resolve_equave(equave: Union[float, Fraction, int, str],
         # An equave that is already a tidy ratio (2.0, 1.5, 3.0) is exact
         # in binary and survives this untouched.
         ratio = Fraction(equave).limit_denominator(MAX_EQUAVE_DENOMINATOR)
+        if ratio <= 1 < equave:
+            raise _refuse_collapsed_float_equave(where, equave, MAX_EQUAVE_DENOMINATOR)
     else:
         try:
             ratio = Fraction(equave)

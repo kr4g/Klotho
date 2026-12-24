@@ -245,7 +245,8 @@ class Tonality:
                 if isinstance(entry, tuple):
                     moved[symbol] = entry
                 else:
-                    moved[symbol] = entry.root(Pitch.from_freq(entry.reference_pitch.freq * factor))
+                    moved[symbol] = entry.root(
+                        Pitch._from_exact_freq(entry.reference_pitch.freq * factor))
             new._chords = moved
         return new
 

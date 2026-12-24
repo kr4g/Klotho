@@ -476,8 +476,10 @@ def harmonicity(ratio: Union[int, Fraction, str]) -> float:
     interval is (simpler ratios score higher); the sign carries Barlow's
     polarity — positive when the numerator is the less digestible side
     (otonal, e.g. the fifth ``3/2`` ≈ +0.2727), negative on the utonal
-    side (e.g. the fourth ``4/3`` ≈ −0.2143).  ``harmonicity(1)`` is
-    positive infinity by convention.
+    side (e.g. the fourth ``4/3`` ≈ −0.2143).  When the two sides are
+    equally digestible, as in ``256/27`` (ξ is 8 on both), sgn(0) is +1,
+    so the interval keeps its magnitude; ``27/256`` has the same value.
+    ``harmonicity(1)`` is positive infinity by convention.
 
     Parameters
     ----------
@@ -511,7 +513,8 @@ def harmonicity(ratio: Union[int, Fraction, str]) -> float:
     denom = xi_p + xi_q
     if denom == 0.0:
         return float('inf')
-    sign = 1.0 if xi_p > xi_q else (-1.0 if xi_p < xi_q else 0.0)
+    # Barlow's sgn is +1 for every value that is not negative, 0 included.
+    sign = 1.0 if xi_p >= xi_q else -1.0
     return sign / denom
 
 

@@ -393,6 +393,12 @@ class Pitch:
         ValueError
             If the ratio is zero or negative. For undertones use ``1/n``.
 
+        Notes
+        -----
+        The frequency is multiplied, not rebuilt from the note name, so
+        transpositions that cancel return an equal pitch and a chain of them
+        does not drift.
+
         Examples
         --------
         >>> Pitch('C4').transpose('3/2')
@@ -407,7 +413,7 @@ class Pitch:
             factor = 2.0 ** (value / 1200.0)
         else:
             factor = float(value)
-        return Pitch.from_freq(self.freq * factor, partial=self.partial)
+        return Pitch._from_exact_freq(self.freq * factor, partial=self.partial)
 
     def equave_shift(self, n: int, equave: Union[int, Fraction, str] = '2/1') -> 'Pitch':
         """
