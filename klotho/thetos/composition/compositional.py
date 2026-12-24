@@ -3998,19 +3998,18 @@ class CompositionalUnit(TemporalUnit):
         slur under a forty-leaf graft becomes a forty-two-note slur, without
         a warning -- a slur is a phrase marking, not a size contract.
 
-        **The intruder rule has one exception, a tie, and it is not yet
-        ruled on.** A slurred note marked ``tied`` whose tie has nothing to
-        hold -- after a rest, say -- sounds as its own attack and is an
-        ordinary member. An edit that leaves it directly after a note the
-        arc does not cover gives the tie something to hold: the member
-        becomes that note's continuation, and since a tie group is one
-        sound, the arc takes that note in. This holds whether the edit
-        carries the member there or inserts the note in front of it.
-        Measured: a rest, then 3 (tied), 4 and 5 slurred, with 3 and 4 under
-        node 2; ``move_subtree(2, 7)`` leaves ``1 5 6~3 4``, and the arc
-        covers 5, 6~3 and 4 -- note 6 was never slurred and never moved.
-        Whether the selection or the tie should win here is an open
-        question.
+        **The intruder rule has one exception, a tie: the slur grows.** When
+        an edit ties a slurred note to the note just before it, the two are
+        one sound, and the slur grows to take that earlier note in. It does
+        so whichever way the tie comes about: ``insert_child`` puts a note
+        in front of a slurred note marked ``tied``, ``move_subtree`` carries
+        one directly behind a note the arc does not cover,
+        ``make_sounding`` wakes the rest in front of one, or the note is
+        marked ``tied`` where it stands. Worked example: a rest, then 3
+        (tied), 4 and 5 slurred, with 3 and 4 under node 2;
+        ``move_subtree(2, 7)`` leaves ``1 5 6~3 4``, and the arc covers 5,
+        6~3 and 4. A note stays under one slur: if the earlier note already
+        has a slur of its own, the tied note goes over to that one.
 
         **Growing a leaf in one step and in several steps may give different
         arcs**, and this is deliberate rather than a rounding error. Each
@@ -4528,8 +4527,8 @@ class CompositionalUnit(TemporalUnit):
             # sounded as its own attack (tied after a rest) and that the edit
             # leaves right after a note the arc does not cover is now that
             # note's continuation, and the snap folds it onto that note,
-            # which joins the arc. ``apply_slur`` documents this as the open
-            # tie exception (review of SLUR-A2, finding NF1).
+            # which joins the arc: the slur grows. ``apply_slur`` states this as
+            # the rule for a tie (review of SLUR-A2, finding NF1).
             kept = [n for n in self._snap_to_tie_heads(kept)
                     if n in leaf_index and mine(n)]
             kept.sort(key=leaf_index.__getitem__)
