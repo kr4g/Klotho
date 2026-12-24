@@ -3729,29 +3729,44 @@ class CompositionalUnit(TemporalUnit):
                     out.append(tuple(run))
         return out
 
-    def _refuse_slur_with_no_run(self, selected, rest_set):
-        """Say why, when the reason is an instrument change.
+    def _slur_runs(self, selected):
+        """The arcs a selection makes: its runs of two or more adjacent
+        sounding notes on one instrument and track.
 
-        Ryan, 2026-08-31: *"we can certainly have 'sorry, you can't do that'
-        warnings/errors where appropriate. We don't need to accommodate
-        every application, especially when it doesnt make sense."* A caller
-        who asked for a slur and got no slur is owed the reason, and the
-        instrument case is the one where the reason is NOT guessable from
-        the selection: every note is sounding, they are adjacent, and the
-        thing that refused them is invisible in the argument list.
-
-        The all-rest case keeps its shipped contract and returns an empty
-        list. That silence is arguably wrong too -- the caller is equally
-        empty-handed -- but it is a shipped, tested behaviour on a different
-        question, and widening a ruling about instruments into a contract
-        change about rests is how scope creeps. Filed rather than fixed.
+        A caller who asked for a slur is told what they did not get, and why
+        (Ryan, 2026-08-31: "we can certainly have 'sorry, you can't do that'
+        warnings/errors where appropriate"). An instrument change that leaves
+        no run is refused, because nothing in the selection shows it. Rests
+        that leave no run are visible in the score and give a warning and no
+        slur. Notes left over beside an arc are named in a warning.
         """
-        sounding = [n for n in selected if n not in rest_set]
-        if len(self._partition_by_instrument(sounding)) > 1:
+        rests = {n for n in selected if self._rt[n].get('proportion', 1) < 0}
+        for n in selected:
+            if n not in rests and isinstance(self.get_instrument(n), Effect):
+                raise ValueError(
+                    f"A slur cannot cover node {n}: it is bound to an effect, "
+                    f"which changes a running insert and plays no note. Slur "
+                    f"the notes on either side of it."
+                )
+        between_rests = self._partition_non_rest_segments(selected, rests)
+        runs = self._split_segments_at_instrument_changes(between_rests)
+        if between_rests and not runs:
             raise ValueError(
                 "Slur selection crosses an instrument change and leaves no "
                 "run of two or more adjacent notes on one instrument. A slur "
                 "only means something within one instrument on one track.")
+        covered = {n for run in runs for n in run}
+        left_out = [n for n in selected if n not in rests and n not in covered]
+        if not runs:
+            warnings.warn(
+                "apply_slur: no two adjacent notes in the selection sound; "
+                "no slur applied", RuntimeWarning, stacklevel=3)
+        elif left_out:
+            warnings.warn(
+                f"apply_slur: node(s) {', '.join(map(str, left_out))} stay outside "
+                f"the slur: a rest or an instrument change leaves each of them "
+                f"alone", RuntimeWarning, stacklevel=3)
+        return runs
 
     def _validate_slur_segment(self, segment, reserved_sets=None):
         proposed_set = set(segment)
@@ -3824,9 +3839,18 @@ class CompositionalUnit(TemporalUnit):
         Raises
         ------
         ValueError
-            If selection is invalid/non-contiguous, includes rests, overflows
-            offset/take bounds, resolves to fewer than two leaves, overlaps an
-            existing slur, or mode is invalid.
+            If the selection is non-contiguous, overflows the offset/take
+            bounds, resolves to fewer than two leaves, overlaps an existing
+            slur, crosses an instrument change that leaves no two adjacent
+            notes on one instrument, or covers a note bound to an effect; or
+            if mode is invalid.
+
+        Warns
+        -----
+        RuntimeWarning
+            If rests leave no two adjacent sounding notes (no slur is
+            applied), or if a rest or an instrument change leaves some note
+            of the selection on its own, outside the slur.
 
         Notes
         -----
@@ -3887,11 +3911,7 @@ class CompositionalUnit(TemporalUnit):
             selected = self._snap_to_tie_heads(selected)
             if len(selected) < 2:
                 raise ValueError("Slur requires at least two leaves")
-            rest_set = {n for n in selected if self._rt[n].get('proportion', 1) < 0}
-            segments = self._split_segments_at_instrument_changes(
-                self._partition_non_rest_segments(selected, rest_set))
-            if not segments:
-                self._refuse_slur_with_no_run(selected, rest_set)
+            segments = self._slur_runs(selected)
             slur_ids = []
             reserved_sets = []
             for segment in segments:
@@ -3921,12 +3941,7 @@ class CompositionalUnit(TemporalUnit):
             for group in groups:
                 selected = self._apply_offset_take(group, offset=offset, take=take)
                 selected = self._snap_to_tie_heads(selected)
-                rest_set = {n for n in selected if self._rt[n].get('proportion', 1) < 0}
-                segments = self._split_segments_at_instrument_changes(
-                    self._partition_non_rest_segments(selected, rest_set))
-                if not segments:
-                    self._refuse_slur_with_no_run(selected, rest_set)
-                for segment in segments:
+                for segment in self._slur_runs(selected):
                     self._validate_slur_segment(segment, reserved_sets)
                     reserved_sets.append(set(segment))
                     planned.append(segment)
