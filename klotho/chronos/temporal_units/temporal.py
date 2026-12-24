@@ -1895,6 +1895,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                 getattr(out, '_next_envelope_split_group', 0),
                 getattr(self, '_next_envelope_split_group', 0))
             out._next_envelope_id = self._next_envelope_id
+            self._give_growth_to(out, self._mirror_target_map(True))
             # Scaling scales the unit AS IT IS (Ryan, 2026-08-31), so the
             # draws a stochastic Bind has already made come across with
             # everything else. Rebuilding without them made `uc * Fraction(1,
