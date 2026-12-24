@@ -4,7 +4,11 @@ from functools import reduce as _reduce
 from itertools import cycle
 from math import lcm as _lcm
 import copy
-from .temporal import TemporalMeta, TemporalUnit, TemporalUnitSequence, TemporalBlock, RhythmTree, Meas
+import numbers
+from .temporal import (
+    TemporalMeta, TemporalUnit, TemporalUnitSequence, TemporalBlock,
+    RhythmTree, Meas, _check_beat, _check_bpm,
+)
 from klotho.chronos.utils import beat_duration
 from klotho.chronos.rhythm_trees.rhythm_tree import _check_meas
 from klotho.chronos.rhythm_trees.algorithms import (
@@ -363,10 +367,14 @@ def decompose(ut: Union[TemporalUnit, 'CompositionalUnit'], prolatio: Union[tupl
     
     if depth is not None:
         max_depth = ut._rt.depth
-        if not isinstance(depth, int) or isinstance(depth, bool) or not (0 <= depth <= max_depth):
+        # `numbers.Integral`, not `int`: the prolatio grammar beside this one
+        # takes numpy integers.
+        if (isinstance(depth, bool) or not isinstance(depth, numbers.Integral)
+                or not (0 <= depth <= max_depth)):
             raise ValueError(
                 f"depth must be an int in [0, {max_depth}] for this tree, got {depth!r}"
             )
+        depth = int(depth)
         if isinstance(ut, CompositionalUnit) and prolatio is not None:
             raise ValueError(
                 "prolatio cannot be combined with depth on a CompositionalUnit: "
@@ -549,6 +557,23 @@ def decompose(ut: Union[TemporalUnit, 'CompositionalUnit'], prolatio: Union[tupl
 #         case _:
 #             raise ValueError(f"Unknown temporal structure type: {type(structure)}")
 
+def _check_reference(reference, verb, advice):
+    """Read an explicit ``reference=(beat, bpm)`` or refuse it by name.
+
+    Shared by :func:`fuse` and :func:`convolve`. Only the two-element tuple
+    or list is taken: the bodies read ``reference[0]`` and ``reference[1]``,
+    so a third element used to be dropped in silence and a bare ``'1/2'``
+    or ``120`` failed inside ``Fraction`` without naming ``reference``.
+    *advice* is the calling verb's own remedy. Returns ``(beat, bpm)``.
+    """
+    if not isinstance(reference, (tuple, list)) or len(reference) != 2:
+        raise TypeError(
+            f"{verb}'s reference must be a 2-tuple (beat, bpm); got "
+            f"{reference!r}. {advice}"
+        )
+    return _check_beat(reference[0]), _check_bpm(reference[1])
+
+
 def fuse(*operands, reference=None):
     """
     Fuse temporal material into ONE unit — Haddad's ‖, lifted (ruling R13).
@@ -589,7 +614,8 @@ def fuse(*operands, reference=None):
         unrolled.
     reference : tuple of (beat, bpm), optional
         Explicit reconciliation reference. Only legal when at least one
-        operand is temporalised.
+        operand is temporalised. Anything but a 2-tuple (or a 2-element
+        list) is refused.
 
     Returns
     -------
@@ -602,6 +628,13 @@ def fuse(*operands, reference=None):
     ) else list(operands)
     if not ops:
         raise ValueError("fuse requires at least one operand")
+
+    if reference is not None:
+        ref_beat, ref_bpm = _check_reference(
+            reference, 'fuse',
+            "Write fuse(a, b, reference=('1/2', 120)). Omit reference "
+            "entirely to reconcile at the FIRST temporalised operand's own "
+            "(beat, bpm), which is the default.")
 
     resolved = []
     for op in ops:
@@ -641,9 +674,7 @@ def fuse(*operands, reference=None):
             )
         return _rt_fuse(resolved)
 
-    if reference is not None:
-        ref_beat, ref_bpm = Fraction(reference[0]), reference[1]
-    else:
+    if reference is None:
         ref_beat, ref_bpm = units[0].beat, units[0].bpm
 
     parts = []
@@ -1367,6 +1398,13 @@ def _exact_tempo_ratio(value) -> Fraction:
     """
     if isinstance(value, float):
         return Fraction(value).limit_denominator(10**6)
+    if isinstance(value, numbers.Real) and not isinstance(value, numbers.Rational):
+        # np.float32: read by its shortest spelling, so 87.3 is 873/10 here
+        # too and not the nearest 24-bit number.
+        return Fraction(float(str(value))).limit_denominator(10**6)
+    if isinstance(value, numbers.Integral):
+        # np.int64: Fraction would keep it as its numerator, and Meas refuses it.
+        value = int(value)
     return Fraction(value)
 
 
@@ -1411,7 +1449,8 @@ def modulate_tempo(ut: Union[TemporalUnit, 'CompositionalUnit'], beat: Union[Fra
     """
     from klotho.thetos.composition.compositional import CompositionalUnit
 
-    new_beat = Fraction(beat)
+    new_beat = _check_beat(beat)
+    bpm = _check_bpm(bpm)
     # ratio x span as one exact Fraction, then applied to the tempus as
     # raw ints -- Fraction reduces ratio*span internally, but the tempus'
     # own numerator/denominator are never cancelled against each other
@@ -1534,6 +1573,32 @@ def _is_rest_unit(ut) -> bool:
                for n in ut._rt.leaf_nodes)
 
 
+def _check_convolve_operand(value, name):
+    """Refuse, by name, an operand that is not one timed line of units."""
+    if isinstance(value, TemporalUnit):
+        return
+    if isinstance(value, TemporalUnitSequence):
+        # A sequence may hold a stack, which has no single duration to
+        # multiply; it is the same refusal as a stack given directly.
+        value = next((m for m in value.seq if not isinstance(m, TemporalUnit)),
+                     None)
+        if value is None:
+            return
+        name = f"a member of {name}"
+    if isinstance(value, TemporalBlock):
+        remedy = ("A block is several voices at once and a convolution takes "
+                  "one: convolve the rows one by one.")
+    elif isinstance(value, RhythmTree):
+        remedy = ("A RhythmTree has no beat or bpm yet: write "
+                  "TemporalUnit.from_rt(rt) first.")
+    else:
+        remedy = "Put several units in a TemporalUnitSequence([...])."
+    raise TypeError(
+        f"convolve takes a TemporalUnit, a CompositionalUnit or a "
+        f"TemporalUnitSequence; {name} is {type(value).__name__}. {remedy}"
+    )
+
+
 def convolve(x: Union[TemporalUnit, 'CompositionalUnit', TemporalUnitSequence], h: Union[TemporalUnit, 'CompositionalUnit', TemporalUnitSequence], reference=None) -> TemporalUnitSequence:
     """
     Convolve two temporal structures to produce a new sequence.
@@ -1589,37 +1654,20 @@ def convolve(x: Union[TemporalUnit, 'CompositionalUnit', TemporalUnitSequence], 
     """
     from klotho.thetos.composition.compositional import CompositionalUnit
 
-    # `reference` is validated BEFORE any work, because the two spellings a
-    # 10.18.0 caller reaches for -- `convolve(x, h, '1/2')` and
-    # `convolve(x, h, 120)`, the old third positional `beat` and the old
-    # fourth positional `bpm` -- used to fall straight through to
-    # `reference[0]` / `reference[1]` below. Subscripting a string gave
-    # `Fraction('/')` ("Invalid literal for Fraction: '/'") and subscripting
-    # an int gave "'int' object is not subscriptable"; neither named
-    # `convolve`, `reference`, or the signature change that caused it. The
-    # two-element LIST is accepted because subscripting already accepted it.
-    #
-    # It DOES narrow, and the narrowing is deliberate. Because only
-    # `reference[0]` and `reference[1]` are ever read, three malformed
-    # shapes used to return a result with the surplus silently dropped --
-    # measured against a guard-free copy of this module: `('1/2', 120, 3)`,
-    # `{0: '1/2', 1: 120}` and `np.array([Fraction(1, 2), 120],
-    # dtype=object)` each returned `['16/9', '32/9', '32/9', '16/9']`. All
-    # three now raise. Silently discarding a third element is the worse
-    # behaviour, nothing in the tree or the corpora passes these shapes,
-    # and R35 puts correctness ahead of compatibility.
-    if reference is not None and not (
-        isinstance(reference, (tuple, list)) and len(reference) == 2
-    ):
-        raise TypeError(
-            f"convolve's reference must be a 2-tuple (beat, bpm); got "
-            f"{reference!r}. The separate beat= and bpm= parameters were "
-            f"removed (R13-B): write convolve(x, h, reference=('1/2', 120)) "
-            f"where you used to write convolve(x, h, beat='1/2', bpm=120). "
-            f"Omit reference entirely to reconcile at the FIRST operand's "
-            f"own (beat, bpm), which is the default."
-        )
+    # Before any work: the spellings a 10.18.0 caller reaches for,
+    # `convolve(x, h, '1/2')` and `convolve(x, h, 120)`, are the old third
+    # and fourth positional parameters, and the refusal names that change.
+    if reference is not None:
+        beat, bpm = _check_reference(
+            reference, 'convolve',
+            "The separate beat= and bpm= parameters were "
+            "removed (R13-B): write convolve(x, h, reference=('1/2', 120)) "
+            "where you used to write convolve(x, h, beat='1/2', bpm=120). "
+            "Omit reference entirely to reconcile at the FIRST operand's "
+            "own (beat, bpm), which is the default.")
 
+    _check_convolve_operand(x, 'x')
+    _check_convolve_operand(h, 'h')
     if isinstance(x, (TemporalUnit, CompositionalUnit)):
         x = decompose(x)
     if isinstance(h, (TemporalUnit, CompositionalUnit)):
@@ -1629,8 +1677,6 @@ def convolve(x: Union[TemporalUnit, 'CompositionalUnit', TemporalUnitSequence], 
 
     if reference is None:
         beat, bpm = x.seq[0].beat, x.seq[0].bpm
-    else:
-        beat, bpm = Fraction(reference[0]), reference[1]
 
     def _terms(seq):
         vals = []

@@ -47,6 +47,7 @@ not.
 """
 from dataclasses import dataclass
 from fractions import Fraction
+import math
 import numbers
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 from ..rhythm_trees import Meas, RhythmTree
@@ -896,6 +897,8 @@ def _check_bpm(bpm):
 def _check_beat(beat):
     """Return *beat* as a positive ``Fraction``, or refuse it by name."""
     try:
+        if isinstance(beat, numbers.Integral) and not isinstance(beat, bool):
+            beat = int(beat)  # np.int64: Fraction would keep it as numerator
         value = None if isinstance(beat, bool) else Fraction(beat)
     except (TypeError, ValueError, ArithmeticError):
         value = None
@@ -1799,8 +1802,28 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         exactly 3/10) rather than the exact-but-monstrous binary expansion.
         """
         if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"cannot scale a TemporalUnit by {value!r}: the factor "
+                    f"must be a finite number.")
             return Fraction(value).limit_denominator(10**6)
         return Fraction(value.numerator, value.denominator)
+
+    @staticmethod
+    def _parse_scale_factor(text, operator) -> Fraction:
+        """Read a ``str`` factor of ``*`` or ``/``; both refuse alike."""
+        try:
+            return Fraction(text)
+        except ZeroDivisionError:
+            raise ZeroDivisionError(
+                f"TemporalUnit {operator} {text!r}: {text!r} divides by "
+                f"zero, so it is not a number a unit can be scaled by."
+            ) from None
+        except ValueError:
+            raise TypeError(
+                f"TemporalUnit {operator} {text!r}: a str factor is read as "
+                f"a fraction ('3/2'), and {text!r} does not parse as one."
+            ) from None
 
     def _scaled(self, k: Fraction):
         """Build the unit *k* times as long, by rewriting the tempus.
@@ -1951,9 +1974,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
             so Klotho refuses to guess and names both. For zero only the
             copies reading exists, so the message names ``ut.repeat(0)``
             alone; for a negative integer neither exists, and it names
-            no spelling (AUD-82).
+            no spelling (AUD-82). Also a ``str`` that is not a fraction.
         ValueError
-            If *other* is zero or negative.
+            If *other* is zero, negative or not finite.
+        ZeroDivisionError
+            If *other* is a ``str`` with a zero denominator (``'1/0'``).
 
         Examples
         --------
@@ -2001,18 +2026,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         if isinstance(other, (Meas, Fraction, float)):
             return self._scaled(self._exact_scale_factor(other))
         if isinstance(other, str):
-            # Only the PARSE goes inside the try. Wrapping the _scaled call
-            # swallowed its deliberate zero/negative refusals into
-            # NotImplemented, and Python then reported a string-repetition
-            # error for a factor this method documents as first-class.
-            # `__truediv__` below already has this shape.
-            try:
-                factor = Fraction(other)
-            except ValueError:
-                raise TypeError(
-                    f"TemporalUnit * {other!r}: a str factor is read as a "
-                    f"fraction ('3/2'), and {other!r} does not parse as one."
-                ) from None
+            factor = self._parse_scale_factor(other, '*')
             return self._scaled(factor)
         return NotImplemented
 
@@ -2045,9 +2059,11 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         Raises
         ------
         ZeroDivisionError
-            If *other* is zero.
+            If *other* is zero, or a ``str`` with a zero denominator.
         ValueError
-            If *other* is negative.
+            If *other* is negative or not finite.
+        TypeError
+            If *other* is a ``str`` that is not a fraction.
         """
         if isinstance(other, numbers.Integral):
             other = Fraction(int(other))
@@ -2057,10 +2073,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                 raise ZeroDivisionError("division by zero")
             return self._scaled(1 / divisor)
         if isinstance(other, str):
-            try:
-                divisor = Fraction(other)
-            except ValueError:
-                return NotImplemented
+            divisor = self._parse_scale_factor(other, '/')
             if divisor == 0:
                 raise ZeroDivisionError("division by zero")
             return self._scaled(1 / divisor)
