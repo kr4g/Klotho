@@ -18,7 +18,40 @@ from ..utils.interval_normalization import (
     _refuse_degenerate_equave,
     _refuse_degree_not_a_ratio,
 )
+from ..types import Cent, Ratio
+from klotho.topos.types import Unit
+import math
 import numpy as np
+
+_LARGEST_BARE_EQUAVE = 64
+
+
+def _edo_equave_cents(equave) -> float:
+    """The size in cents of the interval that ``n_edo`` divides.
+
+    ``n_edo`` has no ``interval_type`` to say what a bare number means, so
+    here, as on the other surfaces without one, a bare number is a ratio.
+    """
+    if isinstance(equave, Cent):
+        return _resolve_equave(float(equave.magnitude), 'cents', 'Scale.n_edo')
+    # Only a bare number can have been meant as cents.
+    bare = not (isinstance(equave, (Ratio, Fraction))
+                or (isinstance(equave, str) and '/' in equave))
+    if isinstance(equave, Ratio):
+        equave = equave.magnitude.item()
+    elif isinstance(equave, Unit):
+        raise TypeError(
+            f"Scale.n_edo divides an interval: a ratio such as 2 or '3/1', or "
+            f"cent(1200); got {type(equave).__name__}: {equave!r}"
+        )
+    ratio = _resolve_equave(equave, 'ratios', 'Scale.n_edo')
+    if bare and ratio > _LARGEST_BARE_EQUAVE:
+        raise ValueError(
+            f"Scale.n_edo reads a bare equave as a ratio, and {equave} is "
+            f"more than six octaves. If you meant cents, write "
+            f"equave=cent({equave}); the octave is equave=2."
+        )
+    return 1200.0 * (math.log2(ratio.numerator) - math.log2(ratio.denominator))
 
 
 class Scale(EquaveCyclicMixin, RelativePitchCollection):
@@ -397,17 +430,16 @@ class Scale(EquaveCyclicMixin, RelativePitchCollection):
         return subset
     
     @classmethod
-    def n_edo(cls, n: int = 12, equave: float = 1200.0, reference_pitch: Union[Pitch, str, None] = None) -> 'Scale':
+    def n_edo(cls, n: int = 12, equave: Union[float, Fraction, int, str, Unit] = 2, reference_pitch: Union[Pitch, str, None] = None) -> 'Scale':
         """
         Construct an equal-division-of-the-equave (EDO) scale.
 
-        The scale is built in ``cents`` mode, so **``equave`` is a size in
-        cents, not a ratio** -- the same unit the ``n`` steps are measured in.
-        ``n_edo(12)`` divides 1200.0 cents into twelve 100-cent steps;
-        ``n_edo(13, equave=1901.955)`` divides the Bohlen-Pierce tritave into
-        thirteen. Writing that tritave as a fraction (``equave='3/1'`` or
-        ``Fraction(3, 1)``) is refused, because a ratio in a cents field is a
-        category error rather than a second reading of the same number.
+        A bare ``equave`` is a RATIO, in every spelling: ``n_edo(12)``,
+        ``n_edo(12, 2)`` and ``n_edo(12, '2/1')`` divide the octave into
+        twelve, ``n_edo(13, 3)`` divides the tritave into thirteen. A typed
+        interval says its own unit: ``n_edo(13, cent(1901.955))``. A bare
+        number above 64 (six octaves) can only have been meant as cents and
+        is refused with that spelling. The degrees themselves are in cents.
 
         The step size and the stored equave are derived from the same value,
         so ``max(scale.degrees) + step == scale.equave`` holds at any equave,
@@ -417,8 +449,9 @@ class Scale(EquaveCyclicMixin, RelativePitchCollection):
         ----------
         n : int, optional
             Number of equal divisions. Default is 12.
-        equave : float, optional
-            Size of the equave **in cents**. Default is 1200.0 (the octave).
+        equave : float, Fraction, int, str or Unit, optional
+            The interval to divide, as a ratio or as a typed interval such
+            as ``cent(1200)``. Default is 2 (the octave).
         reference_pitch : Pitch, str, or None, optional
             Optional root pitch.
 
@@ -426,19 +459,25 @@ class Scale(EquaveCyclicMixin, RelativePitchCollection):
         -------
         Scale
 
+        Raises
+        ------
+        ValueError
+            If the equave is not above the unison, or is a bare number
+            above 64.
+
         Examples
         --------
-        >>> Scale.n_edo(12).equave
+        >>> Scale.n_edo(12, 2).equave
         1200.0
-        >>> [round(d, 3) for d in Scale.n_edo(13, equave=1901.955).degrees[:3]]
+        >>> [round(d, 3) for d in Scale.n_edo(13, 3).degrees[:3]]
         [0.0, 146.304, 292.608]
         """
-        # float() up front so the degrees below and the equave the constructor
+        # Resolved up front so the degrees below and the equave the constructor
         # stores are derived from ONE value in ONE unit. Passing the raw
         # argument to both while dividing it here as a raw cents number is
         # what made n_edo(13, equave=3) span 2.77 cents while reporting an
         # equave of 1901.955.
-        equave_cents = _resolve_equave(equave, 'cents', 'Scale.n_edo')
+        equave_cents = _edo_equave_cents(equave)
         step_size = equave_cents / n
         degrees = [i * step_size for i in range(n)]
         return cls(degrees, 'cents', equave_cents, reference_pitch)

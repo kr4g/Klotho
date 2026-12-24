@@ -3,6 +3,7 @@ Typed unit wrappers for temporal quantities.
 """
 
 import numbers
+from fractions import Fraction
 import numpy as np
 
 from ..topos.types import Unit, _to_fraction_array
@@ -83,9 +84,14 @@ class MetricDuration(Unit):
 
 
 class Beat(Unit):
-    """A beat value as a fraction of a whole note (e.g. ``1/4`` for a quarter note)."""
+    """A beat value as a fraction of a whole note (e.g. ``1/4`` for a quarter note).
+
+    A decimal is the decimal that was written: ``beat(0.1)`` is ``1/10``.
+    """
 
     def __init__(self, magnitude):
+        if isinstance(magnitude, (float, np.floating)) and np.isfinite(magnitude):
+            magnitude = Fraction(str(magnitude))
         magnitude = _to_fraction_array(magnitude)
         super().__init__(magnitude, 'beat', 'beat')
 

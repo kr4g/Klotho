@@ -55,6 +55,7 @@ from fractions import Fraction
 import pytest
 
 from klotho.tonos import Chord, Scale, equave_reduce
+from klotho.tonos.types import cent
 from klotho.tonos.chords.chord import Voicing
 from klotho.tonos.pitch.pitch_collections import (
     AbsolutePitchCollection,
@@ -309,26 +310,27 @@ class TestTheCostGuardRefusesInsteadOfAppearingToHang:
 
 
 class TestNEdoDegreesAndStoredEquaveAgree:
-    """``n_edo`` builds a cents-mode scale, so its ``equave`` is cents.
+    """The steps of ``n_edo`` and the equave it stores come from one value.
 
-    The previous pass divided the raw argument as cents to size the steps and
-    then handed the same raw argument to a constructor that read it as a
-    ratio: ``n_edo(13, equave=3)`` produced degrees spanning 2.77 cents while
-    reporting an equave of 1901.955. Only the default ``n_edo(12)`` was under
-    test, so nothing went red.
+    An earlier pass sized the steps from the raw argument as cents and handed
+    the same argument to a constructor that read it as a ratio, so
+    ``n_edo(13, equave=3)`` had degrees spanning 2.77 cents and an equave of
+    1901.955. What a bare number means is in
+    ``test_edo_equave_is_a_ratio.py``.
     """
 
-    @pytest.mark.parametrize("n,equave", [
-        (12, 1200.0), (13, 1901.955), (19, 1200.0), (13, 3), (7, 2), (36, 1200.0),
+    @pytest.mark.parametrize("n,equave,size", [
+        (12, cent(1200.0), 1200.0), (13, cent(1901.955), 1901.955), (19, 2, 1200.0),
+        (13, 3, TRITAVE_CENTS), (7, 4, 2400.0), (5, cent(2), 2.0), (36, '2/1', 1200.0),
     ])
-    def test_the_top_degree_plus_one_step_closes_the_equave(self, n, equave):
+    def test_the_top_degree_plus_one_step_closes_the_equave(self, n, equave, size):
         scale = Scale.n_edo(n, equave=equave)
         step = scale.degrees[1] - scale.degrees[0]
-        assert scale.equave == pytest.approx(float(equave))
-        assert scale.degrees[-1] + step == pytest.approx(float(equave))
+        assert scale.equave == pytest.approx(size)
+        assert scale.degrees[-1] + step == pytest.approx(size)
 
     def test_bohlen_pierce_thirteen_equal_divisions_of_the_tritave(self):
-        scale = Scale.n_edo(13, equave=TRITAVE_CENTS)
+        scale = Scale.n_edo(13, equave=cent(TRITAVE_CENTS))
         assert scale.equave == pytest.approx(1901.955, abs=1e-3)
         assert len(scale.degrees) == 13
         assert scale.degrees[1] == pytest.approx(146.3042, abs=1e-3)
@@ -338,10 +340,6 @@ class TestNEdoDegreesAndStoredEquaveAgree:
         scale = Scale.n_edo(12)
         assert scale.equave == 1200.0
         assert scale.degrees == pytest.approx([i * 100.0 for i in range(12)])
-
-    def test_a_ratio_spelling_is_refused_rather_than_silently_read_as_cents(self):
-        with pytest.raises(ValueError, match="written as a RATIO"):
-            Scale.n_edo(13, equave=Fraction(3, 1))
 
 
 class TestTheModelessSurfacesAreUnchanged:

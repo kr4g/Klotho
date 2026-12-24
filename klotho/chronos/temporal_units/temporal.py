@@ -54,7 +54,9 @@ from ..rhythm_trees import Meas, RhythmTree
 from ..rhythm_trees.rhythm_tree import _check_meas, _check_span
 from ..rhythm_trees.algorithms import auto_subdiv
 from klotho.chronos.utils import calc_onsets, beat_duration, seconds_to_hmsms
-from klotho.chronos.utils.beat import _check_bpm
+from klotho.chronos.utils.beat import (
+    _check_bpm, _check_places, _note_value, _read_beat,
+)
 
 from enum import Enum
 import pandas as pd
@@ -884,9 +886,7 @@ def _check_beat(beat, omitting="Omit beat for the default "
     """Return *beat* as a positive ``Fraction``, or refuse it by name.
     *omitting* is the caller's remedy for zero."""
     try:
-        if isinstance(beat, numbers.Integral) and not isinstance(beat, bool):
-            beat = int(beat)  # np.int64: Fraction would keep it as numerator
-        value = None if isinstance(beat, bool) else Fraction(beat)
+        value = None if isinstance(beat, bool) else _read_beat(beat)
     except (TypeError, ValueError, ArithmeticError):
         value = None
     if value is None:
@@ -894,15 +894,18 @@ def _check_beat(beat, omitting="Omit beat for the default "
             f"beat must be a note value such as '1/4'; got "
             f"{type(beat).__name__}: {beat!r}"
         )
+    _check_places(beat, value)
     if value == 0:
         raise ValueError(
             "beat cannot be zero -- a zero beat has no duration and "
-            f"no tempo can be inferred from it. {omitting}"
+            f"no tempo can be inferred from it. Write a note value, for "
+            f"example beat='1/4'. {omitting}"
         )
     if value < 0:
         raise ValueError(
             f"beat must be positive; got {beat!r}. A negative beat runs the "
-            f"unit backwards, which is not a passage a player could read."
+            f"unit backwards, which is not a passage a player could read. "
+            f"Write beat='{_note_value(value)}'."
         )
     return value
 
@@ -1001,7 +1004,9 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
         (``(1, (1, ()))``) is fine. Default is ``'d'``.
     beat : Fraction, int, float, str, or None, optional
         The beat reference for tempo calculation. When None, defaults to
-        ``1/tempus-denominator`` (6/8 gets 1/8) — a default for now, an
+        ``1/tempus-denominator`` (6/8 gets 1/8). A decimal is read as it is
+        written (``0.1`` is ``1/10``); one of more than six places is
+        refused, with the fraction to write. That default is one for now, an
         ambient-context read later (NEW-39); never "tempo-free", which is
         what a bare :class:`RhythmTree` is. Must be positive. Default is
         None.

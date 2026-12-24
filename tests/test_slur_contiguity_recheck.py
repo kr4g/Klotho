@@ -34,6 +34,8 @@ import math
 import random
 import warnings
 
+import pytest
+
 from klotho.thetos import CompositionalUnit as UC
 from klotho.thetos.composition.compositional import CompositionalTree
 
@@ -267,10 +269,8 @@ class TestATieTailUnderTheArc:
 # is an ordinary member. If an edit puts it directly after a note the arc
 # does not cover, the tie now holds: the member becomes that note's
 # continuation, and a tie group is one sound (R15, 07_TIES_CHARTER sect 8),
-# so the arc takes that note in. Whether the selection or the tie should win
-# is not ruled on (finding NF1). The Notes must say so rather than promise
-# the opposite, and the two pins below hold the Notes to what the code does:
-# if a ruling changes the behaviour, change the Notes in the same commit.
+# so the arc takes that note in: the slur grows. That is the rule, for each of
+# the four ways a tie can come about, and the Notes must say so.
 
 def _apply_slur_notes():
     return ' '.join(UC.apply_slur.__doc__.split())
@@ -278,14 +278,17 @@ def _apply_slur_notes():
 
 class TestTheNotesStateTheTieException:
 
-    def test_the_notes_qualify_the_move_sentence_with_the_tie_exception(self):
+    def test_the_notes_state_the_rule_and_its_four_doors(self):
         notes = _apply_slur_notes()
         # the claim the change made is still there ...
         assert 'carry two slurred notes past an unslurred one' in notes
-        # ... and the exception to it is stated, and marked as open
-        assert 'The intruder rule has one exception, a tie' in notes, notes
-        assert 'not yet ruled on' in notes
-        assert 'directly after a note the arc does not cover' in notes
+        # ... and the exception to it is stated as the rule, for every door
+        assert 'one exception, a tie: the slur grows' in notes, notes
+        assert 'not yet ruled on' not in notes and 'open question' not in notes
+        rule = notes[notes.index('one exception, a tie'):]
+        for door in ('insert_child', 'move_subtree', 'make_sounding',
+                     'marked ``tied`` where it stands'):
+            assert door in rule, door
 
     def test_a_tied_member_carried_past_an_unslurred_note_takes_it_in(self):
         # prolatio (-1, (1, (1, 1)), 1, 1, 1): root 0, rest 1, node 2 holding
@@ -321,6 +324,47 @@ class TestTheNotesStateTheTieException:
         assert len(groups) == 1 and groups[0][0] == new
         (spec,) = _specs(uc).values()
         assert spec[0] == new and len(spec) == 3, spec
+
+    def test_a_rest_woken_before_a_tied_member_joins_the_arc(self):
+        # Same layout and slur. The rest 1 stands in front of the tied 3; once
+        # it sounds, 3 holds it, and 1~3 is one note under the slur.
+        uc = _tied_unit((-1, (1, (1, 1)), 1, 1, 1), 3, (3, 4, 5),
+                        (1, 3, 4, 5, 6, 7), (3, 4, 5))
+        uc.make_sounding(1)
+        assert [g for g in uc._rt.tie_groups if len(g) > 1] == [(1, 3)]
+        assert _specs(uc) == {0: (1, 4, 5)}, _specs(uc)
+
+    def test_a_first_note_tied_where_it_stands_takes_the_note_before_in(self):
+        # Five beats, the last three slurred. Tying 3 to 2 makes 2~3 one note,
+        # and the slur now begins on 2.
+        uc = UC(tempus='5/4', prolatio=(1, 1, 1, 1, 1), beat='1/4', bpm=60)
+        uc.apply_slur(node=[3, 4, 5])
+        uc._rt.set_node_data(3, tied=True)
+        assert [g for g in uc._rt.tie_groups if len(g) > 1] == [(2, 3)]
+        assert _specs(uc) == {0: (2, 4, 5)}, _specs(uc)
+
+    @pytest.mark.parametrize('slurred, left', [((3, 4, 5), {0: (4, 5)}), ((3, 4), {})])
+    def test_a_tie_into_a_note_of_another_instrument_does_not_grow_the_slur(self, slurred, left):
+        # No slur can be drawn across a change of instrument, so none grows
+        # across one: 2~3 belongs to the first instrument's note, and what is
+        # left of the slur stays if it is two notes.
+        uc = UC(tempus='5/4', prolatio=(1, 1, 1, 1, 1), beat='1/4', bpm=60, inst='kl_tri')
+        for leaf in (1, 2):
+            uc.set_instrument(leaf, 'kl_saw')
+        uc.apply_slur(node=list(slurred))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            uc._rt.set_node_data(3, tied=True)
+        assert _specs(uc) == left, _specs(uc)
+
+    def test_a_tie_into_a_note_with_its_own_slur_leaves_it_under_that_one(self):
+        # Slurs 1-2 and 3-4-5. Tying 3 to 2 makes 2~3 the end of the first
+        # slur; 4 and 5 keep the second. No note is under two slurs.
+        uc = UC(tempus='5/4', prolatio=(1, 1, 1, 1, 1), beat='1/4', bpm=60)
+        uc.apply_slur(node=[1, 2])
+        uc.apply_slur(node=[3, 4, 5])
+        uc._rt.set_node_data(3, tied=True)
+        assert _specs(uc) == {0: (1, 2), 1: (4, 5)}, _specs(uc)
 
 
 # --------------------------------------------------------------------------
@@ -443,10 +487,9 @@ def test_a_move_refuses_only_notes_the_composer_left_out():
         # of a note the composer left out. The tie snap then takes that note
         # in whole (R15), music moved INTO a slurred note joining likewise
         # (Ryan, 2026-08-30). That path runs on the members themselves, before
-        # any growth is considered, is unchanged by SLUR-A2, and is a
-        # contested musical question filed for a ruling; this test neither
-        # blesses nor forbids it. A re-tied TAIL is judged: it was never a
-        # member.
+        # any growth is considered, is unchanged by SLUR-A2, and is
+        # the rule of the class above. A re-tied TAIL is judged: it was never
+        # a member.
         leaves_now = set(uc._rt.leaf_nodes)
         members_now = set()
         for m in members:

@@ -22,6 +22,12 @@ Unreleased
 * **Changed:** declaring a track a second time merges with the first
   declaration, as it already did for ``'main'``. It used to raise
   "already exists"
+* **Breaking: a decimal beat is the decimal that was written.** ``beat=0.1``
+  is ``1/10``. A decimal of more than six places is refused, with the
+  fraction to write (``beat='1/3'``).
+* **Breaking: ``Scale.n_edo(12, 2)`` divides the octave.** A bare equave is
+  a ratio, a fraction is accepted, and cents are written ``cent(1901.955)``;
+  it used to be cents. ``Scale.n_edo(12)`` is unchanged.
 * **Removed the dead TidalCycles SynthDef bank**
   (``assets/tidal_synthdefs_add.scd``, 31 definitions). It had never been
   compiled: zero ``.scsyndef`` files, zero manifest entries, and no
