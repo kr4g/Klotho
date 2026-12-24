@@ -1319,7 +1319,7 @@ class TemporalUnit(_RepeatableTemporal, metaclass=TemporalMeta):
                     else ProlatioTypes.DURATION)
         if self._type is ProlatioTypes.PULSE and all(
                 rt.parent(n) == rt.root and rt[n]['proportion'] == 1
-                for n in leaves):
+                and not rt[n].get('tied') for n in leaves):
             return ProlatioTypes.PULSE
         return ProlatioTypes.SUBDIVISION
     
