@@ -16,11 +16,14 @@ track's sound: its effects, how loud it is, where it stands, and where it goes. 
    score.add(kick,  track='kick');   score.add(snare, track='snare');   score.add(hat, track='hat')
    score.add(bass,  track='bass');   score.add(pad,   track='pad')
    score.add(theme_1, name='verse',  track='lead')
-   score.append(theme_2, name='bridge', track='lead')
-   score.append(theme_3, name='chorus', track='lead')
+   score.add(theme_2, name='bridge', track='lead', after='verse')
+   score.add(theme_3, name='chorus', track='lead', after='bridge')
 
-``score.add`` wants a track that exists, hence the loop at the top. Set the tracks whenever you like. Calling ``score.track`` again changes only the arguments you name, and each one you name
-replaces its old value. You can edit a cell and run it again.
+``score.add`` wants a track that exists, hence the loop at the top. ``after='verse'`` puts the bridge where the verse
+ends; ``score.append`` would wait for the end of the whole score, and here the drums play on underneath.
+
+Set the tracks whenever you like. Calling ``score.track`` again changes only the arguments you name, and each one you
+name replaces its old value. You can edit a cell and run it again.
 
 Eight things to do
 ------------------
