@@ -14,11 +14,19 @@ Unreleased
 * Playing or writing a ``Score`` warns about declared tracks with no notes that
   nothing else uses, and ``Score.track`` warns about an effect or an effect
   setting Klotho does not know, naming the closest one
+* ``Score.write`` warns when a score uses mixer settings that the ``Klotho-SC``
+  player does not play, and names the tracks
 * ``klotho.render(obj, 'piece.wav', stems=True)`` writes the mix and one file
   for each track without a browser, through a local ``scsynth``
 * **Changed:** control envelopes longer than 15.4 seconds inside one unit move
   every 30 ms like short ones. They used to move one table point at a time,
   every 0.6 s in a five-minute envelope
+* **Fixed:** an envelope with ``control=True`` keeps moving through a slur, and
+  through an effect that a unit plays. It used to stand still from the second
+  note on and jump at each new one. A note in the slur that was given another
+  number by hand still stands out, and the curve returns after it
+* **Fixed:** an instrument's own level or frequency can be a typed unit.
+  ``amp=decibel(-12)`` on an instrument reached the synth as a gain of -12
 * **Changed:** declaring a track a second time merges with the first
   declaration, as it already did for ``'main'``. It used to raise
   "already exists"

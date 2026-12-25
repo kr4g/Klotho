@@ -20,6 +20,7 @@ view that timeline tooling can read, and removes the opacity of the old
 
 from __future__ import annotations
 
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Iterable, Optional, Union
@@ -1251,6 +1252,9 @@ class Score:
         If control envelopes are present, a companion ``.wav`` file
         containing the buffer data is written alongside the JSON.
 
+        The file holds the mixer settings too (``meta.mixer``). A warning
+        says which of them the SuperCollider player does not play.
+
         Parameters
         ----------
         filepath : str
@@ -1271,6 +1275,9 @@ class Score:
         from klotho.utils.playback.supersonic.converters import (
             convert_score_to_sc_events,
             scale_payload_times,
+        )
+        from klotho.utils.playback.supersonic.mixer_lowering import (
+            lost_in_other_players,
         )
 
         payload = convert_score_to_sc_events(self, start_time=start_time)
@@ -1314,6 +1321,14 @@ class Score:
                 )
             except ImportError:
                 print("Score: scipy not available; skipping .wav buffer export")
+
+        lost = lost_in_other_players(output["meta"], shifted_descriptors)
+        if lost:
+            warnings.warn(
+                f"{filepath} holds the whole mix, but the SuperCollider "
+                f"player (Klotho-SC) does not know all of it: "
+                f"{'; '.join(lost)}. klotho.render(score, 'mix.wav') writes "
+                f"the sound with everything in it.", stacklevel=2)
 
     # ------------------------------------------------------------------
     # Utilities
