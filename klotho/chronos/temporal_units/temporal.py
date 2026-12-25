@@ -173,6 +173,11 @@ class _RepeatableTemporal:
         uts.extend([self] * n)
         return uts
 
+    def __copy__(self):
+        """``copy.copy(unit)`` is ``unit.copy()``. Python's own shallow copy
+        would be a second name for the same music."""
+        return self.copy()
+
     def __setattr__(self, name, value):
         """Refuse a public assignment that is not a settable property.
 
