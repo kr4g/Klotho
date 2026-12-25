@@ -28,6 +28,12 @@ Unreleased
 * **Breaking: ``Scale.n_edo(12, 2)`` divides the octave.** A bare equave is
   a ratio, a fraction is accepted, and cents are written ``cent(1901.955)``;
   it used to be cents. ``Scale.n_edo(12)`` is unchanged.
+* **Breaking: a control envelope across instruments is refused where one of
+  them lacks the control**, naming the notes. On a single instrument that
+  lacks it, and when a later edit brings one in, a ``RuntimeWarning`` says so.
+  It used to show only as a printed line at playback.
+* **Changed:** clearing notes under a control envelope leaves the curve under
+  the others where it was, in whatever order they are cleared
 * **Removed the dead TidalCycles SynthDef bank**
   (``assets/tidal_synthdefs_add.scd``, 31 definitions). It had never been
   compiled: zero ``.scsyndef`` files, zero manifest entries, and no

@@ -3009,6 +3009,12 @@ class CompositionalUnit(TemporalUnit):
         if distributable_fields:
             self._distribute_to_targets(targets, distributable_fields, include_rests, setter='pfields')
 
+        # Choosing another member of a Kit is a change of instrument.
+        if self._control_envelopes and any(
+                isinstance(inst, Kit) and inst.selector in kwargs
+                for inst in map(self._rt.get_instrument, targets)):
+            self._report_missing_controls()
+
     def set_mfields(self, node, include_rests=False, **kwargs) -> None:
         """
         Set meta field values for target node(s).
@@ -3196,10 +3202,12 @@ class CompositionalUnit(TemporalUnit):
         before the envelope, or it would be in ``yields``.
         ``edges``: leaves that were silent before the first note or after
         the last when it was drawn, and so lie outside its range.
+        ``lacks``: the ``(pfield, SynthDef)`` pairs without that control the
+        composer has been told of (control envelopes only).
         """
         return {'pfields': frozenset(pfields), 'yields': set(),
                 'cover': self._with_ancestors(governed),
-                'edges': frozenset(edges)}
+                'edges': frozenset(edges), 'lacks': frozenset()}
 
     @staticmethod
     def _wrote(env_id, value):
@@ -3760,6 +3768,150 @@ class CompositionalUnit(TemporalUnit):
                 del self._envelope_records[env_id]
                 self._overdrawn_envelopes.add(env_id)
 
+    # --- a control envelope needs the control on every instrument under it ---
+    #
+    # Ruling R87: it may span an instrument change "so long as the same
+    # parameter exists in each instrument within the envelope". Broken while
+    # the envelope is DRAWN, that is most likely a wrong name or a wrong
+    # passage, and is refused. Broken by a later edit it is orchestration,
+    # which an overlay adapts to: the edit stands and the composer is told.
+
+    def _sounding_defs(self, leaf):
+        """The SynthDef names *leaf* sounds on, resolved as lowering does.
+
+        One name, or one per voice for a Kit given a tuple of members; the
+        default synth for a note without an instrument. Reading must not
+        change the music, so a Kit whose selector is a :class:`Bind` not
+        drawn yet gives none: drawing it here would hand out the composer's
+        random numbers in another order. That holds for ``Bind.index`` too,
+        since evaluating one draws every other Bind on the note.
+        """
+        from klotho.utils.playback._sc_assembly import _resolve_event_synth
+        from klotho.utils.playback.supersonic.converters import (
+            DEFAULT_COMPOSITION_SYNTH)
+        inst = self._rt.get_instrument(leaf)
+        members = [inst]
+        if isinstance(inst, Kit):
+            chosen = self._rt.get_pfield(leaf, inst.selector)
+            if isinstance(chosen, Bind):
+                draw = self._bind_memo.get((leaf, inst.selector))
+                if draw is None or draw.bind is not chosen:
+                    return ()
+                chosen = draw.value
+            chosen = _concretize_family_selector(inst, chosen, self._rt, leaf)
+            keys = chosen if isinstance(chosen, tuple) and chosen else (chosen,)
+            try:
+                members = [inst._resolve(key, advance=False) for key in keys]
+            except (KeyError, TypeError, ValueError):
+                return ()           # an unknown member is refused at lowering
+        return tuple(dict.fromkeys(
+            _resolve_event_synth(m, DEFAULT_COMPOSITION_SYNTH) for m in members))
+
+    def _missing_controls(self, notes):
+        """``{(pfield, SynthDef): [leaves]}`` for each control that a note's
+        SynthDef does not have. *notes* maps a pfield to its leaves.
+
+        A SynthDef missing from the manifest cannot be checked and passes,
+        and so do the names the engine itself reads from a note.
+        """
+        from klotho.utils.playback._sc_assembly import _PFIELD_WARN_EXEMPT
+        from klotho.utils.playback.supersonic.converters import _declared_controls
+        controls, defs, missing = {}, {}, {}
+        for pfield, leaves in notes.items():
+            if pfield in _PFIELD_WARN_EXEMPT:
+                continue
+            for leaf in leaves:
+                if leaf not in defs:
+                    defs[leaf] = self._sounding_defs(leaf)
+                for name in defs[leaf]:
+                    if name not in controls:
+                        controls[name] = _declared_controls(name)
+                    if controls[name] is not None and pfield not in controls[name]:
+                        missing.setdefault((pfield, name), []).append(leaf)
+        return missing
+
+    @staticmethod
+    def _describe_missing_controls(missing):
+        return '; '.join(
+            f"{name!r} has no control {pfield!r} (note"
+            f"{'s' if len(leaves) > 1 else ''} {', '.join(map(str, leaves))})"
+            for (pfield, name), leaves in missing.items())
+
+    def _check_controls_before_drawing(self, selections, pfields_list):
+        """Refuse or warn before any part of a new control envelope exists.
+
+        Refused where a selection crosses instruments and one of them lacks
+        the control; a warning where it lies on a single instrument that
+        does. Every selection of a ``per_node`` call is looked at first, so
+        a refusal leaves none of them drawn.
+        """
+        lacking = {}
+        for selected in selections:
+            sounding = [n for n in selected
+                        if self._rt[n].get('proportion', 1) >= 0]
+            missing = self._missing_controls(dict.fromkeys(pfields_list, sounding))
+            if not missing:
+                continue
+            what = self._describe_missing_controls(missing)
+            if self._crosses_instruments(sounding):
+                raise ValueError(
+                    "apply_envelope(control=True): the passage crosses "
+                    "instruments, and a control envelope can do that only "
+                    f"where every instrument has the control. {what}. Draw it "
+                    "over the notes that have the control, or give the others "
+                    "an instrument that has it. No envelope was drawn.")
+            for key, leaves in missing.items():
+                lacking.setdefault(key, []).extend(leaves)
+        if lacking:
+            warnings.warn(
+                "apply_envelope(control=True): "
+                f"{self._describe_missing_controls(lacking)}. The envelope is "
+                "kept, and is not heard until these notes have an instrument "
+                "with that control.",
+                RuntimeWarning, stacklevel=_klotho_caller_stacklevel())
+
+    def _crosses_instruments(self, leaves):
+        from klotho.utils.playback._sc_assembly import _tie_instruments_join
+        first = self._rt.get_instrument(leaves[0])
+        return (len({d for n in leaves for d in self._sounding_defs(n)}) > 1
+                or not all(_tie_instruments_join(first, self._rt.get_instrument(n))
+                           for n in leaves[1:]))
+
+    def _envelope_targets(self, env_id, desc):
+        """``{pfield: [leaves]}``: the sounding notes whose value is still
+        the envelope's. A note written over since plays what was written."""
+        rx = self._rt._rx
+        leaves = self._resolve_control_envelope_leaves(desc)
+        return {p: [n for n in leaves
+                    if self._wrote(env_id, rx.get_node_data(n).get(p))]
+                for p in desc["pfields"]}
+
+    def _report_missing_controls(self):
+        """Tell the composer when an edit put a note under a control envelope
+        onto an instrument that lacks the control.
+
+        The envelope is kept, so an instrument that has the control brings
+        the gesture back. Each envelope's record holds what has been said
+        about it: the next edit does not say it again, and says it afresh
+        when it was put right in between. Rebakes still held open would leave
+        new notes out, so the report waits for them.
+        """
+        if (not getattr(self, '_control_envelopes', None)
+                or getattr(self, '_rebake_deferral_depth', 0)):
+            return
+        for env_id, desc in list(self._control_envelopes.items()):
+            record = self._envelope_records[env_id]
+            missing = self._missing_controls(self._envelope_targets(env_id, desc))
+            new = {k: v for k, v in missing.items() if k not in record['lacks']}
+            record['lacks'] = frozenset(missing)
+            if new:
+                warnings.warn(
+                    f"Control envelope {env_id} is over notes that cannot "
+                    f"follow it: {self._describe_missing_controls(new)}. It is "
+                    "kept, and is heard there again once they have an "
+                    "instrument with that control.",
+                    RuntimeWarning, stacklevel=_klotho_caller_stacklevel())
+
     def _record_control_envelope(self, selected, envelope, pfields_list, endpoint):
         self._ensure_timing_cache()
         sounding = [n for n in selected if self._rt[n].get('proportion', 1) >= 0]
@@ -3794,8 +3946,10 @@ class CompositionalUnit(TemporalUnit):
             self._next_envelope_id += 1
             self._bake_envelope(run, envelope, pfields_list, endpoint,
                                 window, env_id)
-            self._envelope_records[env_id] = self._new_envelope_record(
-                pfields_list, run)
+            record = self._new_envelope_record(pfields_list, run)
+            record['lacks'] = frozenset(
+                self._missing_controls(dict.fromkeys(pfields_list, run)))
+            self._envelope_records[env_id] = record
             run_set = set(run)
             self._control_envelopes[env_id] = {
                 "envelope": envelope,
@@ -4055,13 +4209,26 @@ class CompositionalUnit(TemporalUnit):
         a change of instrument, and is dropped with a warning when an edit
         destroys the group it was drawn on or silences all of its notes.
 
+        **Every instrument under a control envelope needs the control**
+        (ruling R87). Drawn across instruments of which one lacks it, the
+        envelope is refused; drawn on a single instrument that lacks it, it
+        is kept with a ``RuntimeWarning``. When a later edit brings in an
+        instrument without the control, the edit stands, a ``RuntimeWarning``
+        says which notes do not follow, and the envelope waits there for an
+        instrument that does. A note without an instrument counts as the
+        default synth, a Kit note as the member it selects. A SynthDef that
+        Klotho does not know, and a member still to be drawn at random,
+        cannot be checked and pass; what is missing is then printed when the
+        unit is played.
+
         Raises
         ------
         ValueError
             If the selection is invalid or non-contiguous, ``offset``/``take``
             overflows the bounds, ``scope`` is invalid, no pfield is named,
             or -- **only when ``control=True``** -- a same-pfield overlap is
-            detected.
+            detected, or the passage crosses instruments and one of them
+            lacks the control. Nothing is drawn.
         TypeError
             If *envelope* is not an :class:`~klotho.dynatos.Envelope`, or
             *pfields* holds anything but names.
@@ -4086,14 +4253,16 @@ class CompositionalUnit(TemporalUnit):
         if scope == "span":
             selected = self._resolve_leaf_selection(node=node)
             selected = self._apply_offset_take(selected, offset=offset, take=take)
+            if control:
+                self._check_controls_before_drawing([selected], pfields_list)
             return apply_fn(selected, envelope, pfields_list, endpoint)
         elif scope == "per_node":
-            groups = self._resolve_per_node_leaf_groups(node)
-            results = []
-            for group in groups:
-                selected = self._apply_offset_take(group, offset=offset, take=take)
-                results.append(apply_fn(selected, envelope, pfields_list, endpoint))
-            return results
+            selections = [self._apply_offset_take(group, offset=offset, take=take)
+                          for group in self._resolve_per_node_leaf_groups(node)]
+            if control:
+                self._check_controls_before_drawing(selections, pfields_list)
+            return [apply_fn(selected, envelope, pfields_list, endpoint)
+                    for selected in selections]
         else:
             raise ValueError(f"Unknown scope: {scope}")
 
@@ -4531,6 +4700,7 @@ class CompositionalUnit(TemporalUnit):
 
         for env_id, desc in list((control_envelopes or {}).items()):
             self._split_envelope_at_instrument_changes(env_id, desc)
+        self._report_missing_controls()
 
     def _split_envelope_at_instrument_changes(self, env_id, desc):
         """Split one control envelope wherever its leaves change instrument.
@@ -4769,6 +4939,8 @@ class CompositionalUnit(TemporalUnit):
         # that just moved, so it no longer describes this unit
         self._mirror_id_map = None
         self._mirror_bind_targets = None
+        if getattr(self._rt, '_announcing_leaf_surface', False):
+            self._report_missing_controls()
 
     #: For a unit saved before this was kept: every note counts as new.
     _surface_before = (frozenset(), {})
@@ -5498,6 +5670,7 @@ class CompositionalUnit(TemporalUnit):
             self._rebake_deferral_depth -= 1
             if not self._rebake_deferral_depth:
                 self._flush_envelope_rebakes()
+        self._report_missing_controls()
 
     def make_rest(self, node) -> None:
         """
@@ -5941,6 +6114,12 @@ class CompositionalUnit(TemporalUnit):
         ----------
         node : int, optional
             Node ID to clear. If None, clears all nodes and all UC overlays.
+
+        Notes
+        -----
+        A cleared note no longer follows an envelope over it; the envelope
+        goes on unchanged under the other notes, and is removed once it has
+        none left. A slur is cut at a cleared note.
         """
         if node is None:
             self._slur_specs.clear()
@@ -5953,12 +6132,34 @@ class CompositionalUnit(TemporalUnit):
             node = self._coerce_singleton_node_target(node, 'clear_parameters')
             affected_nodes = {node} | set(self._rt.descendants(node))
             affected_leaves = {n for n in affected_nodes if n in self._rt.leaf_nodes}
+            touched = [
+                env_id for env_id, desc in self._control_envelopes.items()
+                if affected_leaves.intersection(
+                    self._resolve_control_envelope_leaves(desc))]
             self._split_slurs_for_rests(affected_leaves)
-            self._invalidate_envelopes_for_removed_nodes(affected_nodes)
             self._invalidate_bind_memo(affected_nodes)
-        
+
         self._rt.clear_fields(node)
+        if node is not None:
+            self._drop_cleared_envelopes(touched)
     
+    def _drop_cleared_envelopes(self, touched):
+        """Forget the control envelopes a clearing left without a note.
+
+        A cleared note keeps its place under the envelope and takes no value
+        from it, so the curve under the others stays where it was (ruling
+        R91). The unit then ends up the same whether notes are cleared one
+        at a time, in any order, or all at once.
+        """
+        for env_id in touched:
+            if any(self._envelope_targets(
+                    env_id, self._control_envelopes[env_id]).values()):
+                continue
+            warnings.warn(
+                "Control envelope removed: none of its notes follows it any more",
+                RuntimeWarning, stacklevel=_klotho_caller_stacklevel())
+            self._drop_control_envelope(env_id)
+
     def get_event_parameters(self, idx: int) -> dict:
         """
         Get all parameter values for a specific event by index.
@@ -6256,6 +6457,7 @@ class CompositionalUnit(TemporalUnit):
                            if mapping is None or n in mapping},
                 'cover': set(moved(record['cover'])),
                 'edges': frozenset(moved(record['edges'])),
+                'lacks': record['lacks'],
             }
         if mapping is not None:
             other._sign_envelope_values(other._rt.nodes, new_ids,
