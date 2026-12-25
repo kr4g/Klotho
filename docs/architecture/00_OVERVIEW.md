@@ -27,7 +27,7 @@ only on the layers beneath it.
 graph TD
     subgraph "Layer 4 — Output"
         semeios["<b>semeios</b><br/>Visualization · Notation"]
-        playback["<b>utils.playback</b><br/>Tone.js · SuperSonic · MIDI"]
+        playback["<b>utils.playback</b><br/>SuperSonic"]
     end
 
     subgraph "Layer 3 — Composition"
@@ -99,8 +99,7 @@ and parametric data together.  (`ParameterTree` remains available as
 a standalone parameter tree and as the type of derived snapshots.)
 `Score` / `ScoreItem` arrange multiple units on a shared timeline
 (with `Event` / `EventItem` for one-shot score events).
-Instrument definitions (`SynthDefInstrument`, `MidiInstrument`,
-`ToneInstrument`, `Kit`, `SynthDefKit`, `Ensemble`) live here, along
+Instrument definitions (`SynthDefInstrument`, `Kit`, `SynthDefKit`, `Ensemble`) live here, along
 with `Bind` for parameter binding and `Effect` / `SynthDefFX` for
 insert effects.  Typed unit wrappers (`frequency`, `midi`,
 `amplitude`, etc.) ensure dimensional correctness.
@@ -110,8 +109,7 @@ insert effects.  Typed unit wrappers (`frequency`, `midi`,
 Rendering and display.  `semeios` dispatches to SVG/Plotly/Three.js
 renderers for visualization and provides `KlothoPlot` with integrated
 animation and audio.  `utils.playback` converts Klotho objects to event
-payloads for two browser-based audio engines (Tone.js, SuperSonic) and
-supports MIDI file export.
+payloads for SuperSonic, the browser-based SuperCollider engine.
 
 ---
 
@@ -123,13 +121,14 @@ supports MIDI file export.
 | `chronos` | χρόνος — "time" | Rhythm & time | `RhythmTree`, `Meas`, `RhythmPair`, `TemporalUnit`, `TemporalUnitSequence`, `TemporalBlock`, `Chronon` |
 | `tonos` | τόνος — "tone" | Pitch & harmony | `Pitch`, `Scale`, `Chord`, `Voicing`, `ChordSequence`, `Tonality`, `Key`, `Contour`, `HarmonicTree`, `Spectrum`, `ToneLattice`, `Tonnetz`, `CombinationProductSet`, `MasterSet` |
 | `dynatos` | δυνατός — "powerful" | Dynamics & expression | `Dynamic`, `DynamicRange`, `Envelope` |
-| `thetos` | θέτος — "placed" | Composition & params | `ParameterTree`, `ParameterField`, `Bind`, `CompositionalUnit`, `Parametron`, `Score`, `ScoreItem`, `Event`, `EventItem`, `Instrument`, `SynthDefInstrument`, `MidiInstrument`, `ToneInstrument`, `Effect`, `SynthDefFX`, `Kit`, `SynthDefKit`, `Ensemble`, `Unit` subclasses |
+| `thetos` | θέτος — "placed" | Composition & params | `ParameterTree`, `ParameterField`, `Bind`, `CompositionalUnit`, `Parametron`, `Score`, `ScoreItem`, `Event`, `EventItem`, `Instrument`, `SynthDefInstrument`, `Effect`, `SynthDefFX`, `Kit`, `SynthDefKit`, `Ensemble`, `Unit` subclasses |
 | `semeios` | σημεῖον — "sign" | Visualization & notation | `plot()`, `KlothoPlot` |
 | `utils` | — | Shared utilities | algorithms, data structures, playback engines |
 
-Top-level exports from `klotho` itself: `plot`, `play`, `play_midi`,
-`create_midi`, `set_audio_engine`, `get_audio_engine`,
-`register_synthdef`, `GraphCore`, `Graph`, `Tree`, `Lattice`, `Group`.
+Top-level exports from `klotho` itself: `plot`, `play`, `render`,
+`set_audio_engine`, `get_audio_engine`, `register_synthdef`,
+`register_compiled_file`, `register_sample`, `upload_samples`,
+`fetch_samples`, `GraphCore`, `Graph`, `Tree`, `Lattice`, `Group`.
 
 ---
 
@@ -192,7 +191,6 @@ klotho/
 | **plotly** | Interactive 2-D/3-D plots |
 | **networkx** | Graph layout algorithms (spring, spectral) |
 | **scikit-learn** | MDS / SpectralEmbedding for CPS layouts |
-| **mido** | MIDI file I/O |
 | **IPython** | Jupyter HTML widgets, `display` |
 | **tabulate** | Pretty-printed ASCII tables |
 
@@ -210,7 +208,7 @@ klotho/
 | [04_DYNATOS.md](04_DYNATOS.md) | Dynamics & expression: `Dynamic`, `Envelope`, amplitude utilities |
 | [05_THETOS.md](05_THETOS.md) | Composition: `ParameterTree`, instruments, `CompositionalUnit`, type system |
 | [06_SEMEIOS.md](06_SEMEIOS.md) | Visualization: plot dispatch, SVG/Three.js renderers, animation |
-| [07_PLAYBACK.md](07_PLAYBACK.md) | Audio: Tone.js engine, SuperSonic engine, MIDI export |
+| [07_PLAYBACK.md](07_PLAYBACK.md) | Audio: the SuperSonic engine, recording, samples |
 | [09_UTILS.md](09_UTILS.md) | Shared utilities: algorithms, data structures, constants |
 
 ### Guides and Cross-Cutting

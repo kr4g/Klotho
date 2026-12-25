@@ -52,7 +52,7 @@ Klotho is organized into six primary modules plus utilities:
 
 * **utils** — General utilities and helper functions including algorithms for cost matrices,
   graph traversal, ratio analysis, and notebook playback via SuperSonic (in-browser
-  SuperCollider, the default engine), Tone.js, and MIDI.
+  SuperCollider).
 
 Installation
 ------------
