@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 
 
 def _reanchor_contained_envelopes(original_uc, sub_uc, group):
-    """Carry every control envelope living inside one tie group into the
-    unit that group became.
+    """Carry every control envelope living inside one tie group into the unit
+    that group became.
 
     The explicit-prolatio arm hand-builds each unit instead of extracting
     a subtree, so it has to redo by hand what ``from_subtree`` does. An
@@ -40,17 +40,41 @@ def _reanchor_contained_envelopes(original_uc, sub_uc, group):
     spreads it over the re-prolated leaves, the same cascade the head's
     pfields get. An envelope crossing several groups has no single home
     and is dropped -- the documented loss for spanning overlays.
+
+    An envelope written into the notes (``control=False``) is not carried:
+    its value came over as a number with the head's other pfields, and the
+    notes it was drawn on are not here.
     """
-    descriptors = getattr(original_uc, '_control_envelopes', None)
-    if not descriptors:
-        return
+    from klotho.thetos.parameters.parameter_tree import EnvelopeValue
     group_leaves = set(group)
-    for desc in descriptors.values():
+    for env_id, desc in original_uc._control_envelopes.items():
         env_leaves = set(original_uc._resolve_control_envelope_leaves(desc))
         if not env_leaves or not env_leaves.issubset(group_leaves):
             continue
         new_env_id = sub_uc._next_envelope_id
         sub_uc._next_envelope_id += 1
+        sub_uc._envelope_records[new_env_id] = sub_uc._new_envelope_record(
+            desc["pfields"], sub_uc._rt.leaf_nodes)
+        # The head's value is on the new root. Where the envelope wrote it, it
+        # belongs to the envelope and to the new notes, and the root gets what
+        # the head would have without it. A value written over the envelope
+        # since is the new root's own.
+        head = original_uc._rt._rx[group[0]]
+        default = original_uc._rt.pfield_items(
+            original_uc._rt.parent(group[0]))
+        root = sub_uc._rt.root
+        for pfield in desc["pfields"]:
+            if not original_uc._wrote(env_id, head.get(pfield)):
+                sub_uc._envelope_records[new_env_id]['yields'].add(
+                    (root, pfield))
+                continue
+            for leaf in sub_uc._rt.leaf_nodes:
+                sub_uc._rt._rx[leaf][pfield] = EnvelopeValue(
+                    head[pfield], new_env_id)
+            sub_uc._rt._rx[root].pop(pfield, None)
+            if pfield in default:
+                sub_uc._rt._rx[root][pfield] = default[pfield]
+        sub_uc._rt._param_layer._effective_cache = None
         sub_uc._control_envelopes[new_env_id] = {
             "envelope": desc["envelope"],
             "pfields": list(desc["pfields"]),
@@ -1476,14 +1500,7 @@ def modulate_tempo(ut: Union[TemporalUnit, 'CompositionalUnit'], beat: Union[Fra
         new_cu._mirror_param_state(ut)
         new_cu._slur_specs = ut._copy_slur_specs()
         new_cu._next_slur_id = ut._next_slur_id
-        new_cu._control_envelopes = ut._copy_control_envelopes()
-        # ...and the counter that MINTS group ids, or the copy's descriptors keep
-        # a group id this unit can mint again: two unrelated envelopes then read as
-        # one group and are re-sloped against a partition that describes neither.
-        new_cu._next_envelope_split_group = max(
-            getattr(new_cu, '_next_envelope_split_group', 0),
-            getattr(ut, '_next_envelope_split_group', 0))
-        new_cu._next_envelope_id = ut._next_envelope_id
+        ut._give_envelopes_to(new_cu, ut._mirror_target_map(True))
         # The modulation scales the unit AS IT IS: see TemporalUnit._scaled.
         # Draws already made by a stochastic Bind are part of the music being
         # modulated, not something to re-roll.
@@ -1547,14 +1564,7 @@ def modulate_tempus(ut: Union[TemporalUnit, 'CompositionalUnit'], span: int, tem
         new_cu._mirror_param_state(ut)
         new_cu._slur_specs = ut._copy_slur_specs()
         new_cu._next_slur_id = ut._next_slur_id
-        new_cu._control_envelopes = ut._copy_control_envelopes()
-        # ...and the counter that MINTS group ids, or the copy's descriptors keep
-        # a group id this unit can mint again: two unrelated envelopes then read as
-        # one group and are re-sloped against a partition that describes neither.
-        new_cu._next_envelope_split_group = max(
-            getattr(new_cu, '_next_envelope_split_group', 0),
-            getattr(ut, '_next_envelope_split_group', 0))
-        new_cu._next_envelope_id = ut._next_envelope_id
+        ut._give_envelopes_to(new_cu, ut._mirror_target_map(True))
         # The modulation scales the unit AS IT IS: see TemporalUnit._scaled.
         # Draws already made by a stochastic Bind are part of the music being
         # modulated, not something to re-roll.

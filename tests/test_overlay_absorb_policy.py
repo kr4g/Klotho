@@ -324,7 +324,7 @@ class TestTheSuppressionFlagIsGone:
             'question the same way')
 
 
-@pytest.mark.parametrize('control', [True])
+@pytest.mark.parametrize('control', [False, True])
 def test_a_note_left_out_is_not_taken_in_when_its_neighbour_goes(control):
     """*b* has only covered notes around it once *c* is gone, but it was there
     before the edit and was not selected, so it did not grow (ruling R87)."""

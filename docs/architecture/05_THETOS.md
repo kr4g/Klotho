@@ -666,14 +666,31 @@ apply_envelope(envelope, pfields, node, *, offset=0, take=None,
                scope="span", control=False, endpoint=True)
 ```
 
-Resolves `node` to its subtree leaves, then samples the `Envelope`
-across their real-time span, writing the sampled values to the
-specified pfield(s).  Returns an envelope ID for tracking (a list of
-IDs with `scope="per_node"`).  With `control=True`, values are still
-baked for inspection but a control-envelope descriptor is also
-recorded for runtime bus-based automation (a `__klEnvCtrl` control
-synth in SuperSonic).  `remove_envelope(env_id)` undoes an
-application.
+The default writes one value per note, the curve sampled at the note's
+onset.  `control=True` writes the same values and also moves the
+parameter continuously during playback (bus automation through the
+`__klEnvCtrl` synth in SuperSonic).  In both modes:
+
+- **An envelope follows the music.**  After an edit that moves the notes
+  under it (new children, a graft, a removal, a changed proportion) the
+  curve is read again at the new onsets.
+- **The last author wins.**  That second reading leaves alone whatever was
+  written since the envelope was applied: by hand on a note, by a write
+  above the notes, or by another envelope.  Applying an envelope again
+  does overwrite.
+- **You get a handle.**  `remove_envelope(handle)` unsets the values the
+  envelope wrote and nobody has written over since.
+
+They differ where the moving signal needs a note to move.  A control
+envelope lets go of a note that is silenced, is cut in two at a change of
+instrument, and is dropped with a warning when an edit destroys the group it
+was drawn on or silences all of its notes.  One written into the notes stays
+a single curve through all of that, and silencing a note does not bend it.
+
+A control envelope needs its control on every instrument under it.  Drawn
+across instruments of which one lacks it, it is refused; on a single
+instrument that lacks it, or when a later edit brings one in, a
+`RuntimeWarning` names the notes that do not follow.
 
 ### Slur Marking
 

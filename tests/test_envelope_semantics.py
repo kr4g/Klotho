@@ -497,11 +497,15 @@ class TestEnvelopeHandlesAndRemoval:
             pfields=['amp'],
         )
 
-    def test_bake_mode_returns_none(self):
+    def test_bake_mode_returns_a_handle_and_records_no_control_envelope(self):
+        # Ruling R89: a baked envelope can be removed like a control one.
         uc = self._uc()
         env = Envelope([0.0, 1.0], times=[1.0])
-        result = uc.apply_envelope(envelope=env, pfields='amp', node=uc.rt.root)
-        assert result is None
+        env_id = uc.apply_envelope(envelope=env, pfields='amp', node=uc.rt.root)
+        assert isinstance(env_id, int)
+        assert env_id not in uc._control_envelopes
+        uc.remove_envelope(env_id)
+        assert [e.pfields.get('amp') for e in uc] == [0.0] * len(uc)
 
     def test_control_mode_returns_int_handle(self):
         uc = self._uc()
