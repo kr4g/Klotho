@@ -3208,6 +3208,8 @@ class CompositionalUnit(TemporalUnit):
         before the envelope, or it would be in ``yields``.
         ``edges``: leaves that were silent before the first note or after
         the last when it was drawn, and so lie outside its range.
+        ``handle``: for a part cut off after the drawing, the handle the
+        composer holds: the one the whole envelope was given.
         ``lacks``: ``{(pfield, SynthDef): leaves}``, the gaps the composer has
         been told of (control envelopes only).
         """
@@ -3236,6 +3238,10 @@ class CompositionalUnit(TemporalUnit):
                 nodes = ({node, *self._rt.subtree_leaves(node)} if below
                          else {node})
             record['yields'].update((n, p) for n in nodes for p in shared)
+
+    def _drawn_as(self, env_id):
+        """The handle ``apply_envelope`` returned for envelope *env_id*."""
+        return self._envelope_records[env_id].get('handle', env_id)
 
     def _envelope_takes(self, env_id, leaf, pfield):
         """Whether *pfield* on *leaf*, a note under the envelope, is its to write.
@@ -3267,6 +3273,22 @@ class CompositionalUnit(TemporalUnit):
                 return False
             node = self._rt.parent(node)
         return True
+
+    def _awaiting_envelopes(self, leaf):
+        """The pfields a silent note will take from an envelope over it once
+        it sounds, so that a value it merely inherits is not its own."""
+        if self._rt[leaf].get('proportion', 1) >= 0:
+            return set()
+        raw = self._rt._rx.get_node_data(leaf)
+        above = [leaf, *self._rt.ancestors(leaf)]
+        awaited = set()
+        for _, env_id, desc in self._envelopes():
+            yields = self._envelope_records[env_id]['yields']
+            free = [p for p in desc["pfields"] if p not in raw
+                    and not any((n, p) in yields for n in above)]
+            if free and leaf in self._governed_leaves(desc):
+                awaited.update(free)
+        return awaited
 
     def _push_envelope_values_down(self):
         """A note that grew children hands them the value an envelope wrote.
@@ -3690,7 +3712,7 @@ class CompositionalUnit(TemporalUnit):
             self._bake_envelope(span, desc["envelope"], desc["pfields"],
                                 desc["endpoint"], desc.get("curve_window"),
                                 env_id, owned)
-        record['cover'] = self._with_ancestors(governed)
+        record['cover'] = self._with_ancestors(self._governed_leaves(desc))
         desc["baked_leaves"] = tuple(governed)
         desc["baked_timing"] = self._control_envelope_timing(
             span, group_span, desc["endpoint"])
@@ -3755,8 +3777,8 @@ class CompositionalUnit(TemporalUnit):
     def _draw_over_envelopes(self, pfields_list, selected):
         """Take the notes a new envelope covers away from the older ones.
 
-        A rest under the new curve is not written, but what an older one left
-        on it goes. A baked envelope covered whole is forgotten: it has no
+        A rest under the new curve is not written, but the older value it held
+        goes, as a sounding note's does: woken, it takes the curve. A baked envelope covered whole is forgotten: it has no
         note left and can get none back, and drawing again and again, as one
         does in a notebook cell, must not pile envelopes up.
         """
@@ -3765,8 +3787,7 @@ class CompositionalUnit(TemporalUnit):
             data = self._rt._rx.get_node_data(leaf)
             if data.get('proportion', 1) >= 0:
                 continue
-            stale = [p for p in pfields_list
-                     if type(data.get(p)) is EnvelopeValue]
+            stale = [p for p in pfields_list if p in data]
             if stale:
                 layer._pop_storage_keys(self._rt, leaf, stale)
             self._note_authorship(leaf, pfields_list, False)
@@ -4021,14 +4042,16 @@ class CompositionalUnit(TemporalUnit):
         if len(runs) > 1:
             split_group = self._next_envelope_split_group
             self._next_envelope_split_group += 1
-        self._draw_over_envelopes(pfields_list, selected)
+        # Cut at once into parts, it lets go of its rests: theirs is what it was.
+        self._draw_over_envelopes(
+            pfields_list, selected if len(runs) == 1 else sounding)
         env_ids = []
         for run, window in zip(runs, self._curve_windows(runs, endpoint)):
             env_id = self._next_envelope_id
             self._next_envelope_id += 1
             self._bake_envelope(run, envelope, pfields_list, endpoint,
                                 window, env_id)
-            record = self._new_envelope_record(pfields_list, run)
+            record = self._new_envelope_record(pfields_list, selected)
             record['lacks'] = {
                 k: frozenset(v) for k, v in self._missing_controls(
                     dict.fromkeys(pfields_list, run)).items()}
@@ -4173,34 +4196,40 @@ class CompositionalUnit(TemporalUnit):
             instrument change and it splits: the documented round trip --
             keep the handle, remove it later -- has to keep working when the
             split happens, and a caller cannot be expected to know in advance
-            whether their span crosses a change. Removing a list removes
+            whether their span crosses a change. Cut by an instrument given
+            to its notes later, an envelope keeps its one handle, and that
+            removes all of it. Removing a list removes
             every part of that one gesture; a ``None`` in it (a silent node
             got no envelope) is skipped.
 
         Raises
         ------
         KeyError
-            If ``env_id`` is not a live envelope handle on this UC. The
-            handle of an envelope that was wholly drawn over is accepted
-            once; it has nothing left to unset.
+            If ``env_id`` is not a live envelope handle on this UC, or a list
+            holds none; nothing is removed then. The handle of an envelope
+            that was wholly drawn over is accepted once; it has nothing left
+            to unset. In a list, a part whose notes have since been deleted
+            is passed over.
         """
-        if isinstance(env_id, (list, tuple, set, frozenset)):
-            for one in list(env_id):
-                if one is not None:
-                    self.remove_envelope(one)
-            return
-        for store in (self._control_envelopes, self._baked_envelopes):
-            if env_id in store:
-                del store[env_id]
-                del self._envelope_records[env_id]
-                break
-        else:
-            if env_id not in self._overdrawn_envelopes:
-                raise KeyError(f"No envelope with id {env_id}")
-            self._overdrawn_envelopes.discard(env_id)
-        for node in self._rt.nodes:
+        many = isinstance(env_id, (list, tuple, set, frozenset))
+        handles = [h for h in (env_id if many else [env_id]) if h is not None]
+        parts = {h: self._envelope_parts(h) for h in handles}
+        spent = self._overdrawn_envelopes.intersection(handles)
+        # In a list, a part that an edit has since taken away is no error; a
+        # list of which nothing is left, or a number never given out, is.
+        unknown = [h for h in handles if not parts[h] and h not in spent]
+        if unknown and (len(unknown) == len(handles) or any(
+                h not in range(self._next_envelope_id) for h in unknown)):
+            raise KeyError(f"No envelope with id {unknown[0]}")
+        self._overdrawn_envelopes -= spent
+        gone = {part for found in parts.values() for part in found}
+        for part in gone:
+            self._control_envelopes.pop(part, None)
+            self._baked_envelopes.pop(part, None)
+            del self._envelope_records[part]
+        for node in self._rt.nodes if gone else ():
             names = [k for k, v in self._rt._rx[node].items()
-                     if self._wrote(env_id, v)]
+                     if type(v) is EnvelopeValue and v.env_id in gone]
             if names:
                 self._invalidate_bind_memo_subtree([node], names)
                 # The pfield's own slot only: removing a name from both
@@ -4208,6 +4237,12 @@ class CompositionalUnit(TemporalUnit):
                 # AUD-140), so a note routed to loudspeaker 17 fell back to
                 # the inherited 12.
                 self._rt._param_layer._pop_storage_keys(self._rt, node, names)
+
+    def _envelope_parts(self, handle):
+        """The live envelopes a handle names: more than one where a later
+        change of instrument cut it, and still those left if the first went."""
+        found = [e for e in self._envelope_records if self._drawn_as(e) == handle]
+        return found or [e for e in (handle,) if e in self._envelope_records]
 
     def apply_envelope(self,
                        envelope: Envelope,
@@ -4836,7 +4871,8 @@ class CompositionalUnit(TemporalUnit):
                 'lacks': {k: v.intersection(run)
                           for k, v in (record.get('lacks') or {}).items()
                           if not v.isdisjoint(run)},
-                'cover': self._with_ancestors(run)}
+                'cover': record['cover'] | self._with_ancestors(run),
+                'handle': record.get('handle', env_id)}
             self._sign_envelope_values(run, {env_id: new_id})
         # The signature has to be recorded against the SAME span its reader will
         # normalise against, and the reader (``_timing_moved`` via
@@ -5534,6 +5570,9 @@ class CompositionalUnit(TemporalUnit):
                 )
                 del store[env_id]
                 del self._envelope_records[env_id]
+                if store is self._baked_envelopes:
+                    # Gone without a warning, so its handle stays good once.
+                    self._overdrawn_envelopes.add(env_id)
                 continue
             desc["anchor_node"] = anchor
             # ``baked_leaves`` records which leaves the STORED VALUES were
@@ -5605,6 +5644,9 @@ class CompositionalUnit(TemporalUnit):
                     )
                 del store[env_id]
                 del self._envelope_records[env_id]
+                if store is self._baked_envelopes:
+                    # Gone without a warning, so its handle stays good once.
+                    self._overdrawn_envelopes.add(env_id)
                 continue
             # time order, so the stored subset reads as the span it is
             moved.sort(key=leaf_index.__getitem__)
@@ -5740,9 +5782,11 @@ class CompositionalUnit(TemporalUnit):
         self._pending_envelope_rebakes = []
         queued = {id(desc) for desc in pending}
         # Latest first: a note new under two envelopes belongs to the one
-        # drawn last, and the earlier one then finds it taken.
+        # drawn last, and the earlier one then finds it taken. A part cut off
+        # an envelope is as old as the envelope.
         live = sorted(((env_id, desc) for _, env_id, desc in self._envelopes()
-                       if id(desc) in queued), key=lambda e: e[0], reverse=True)
+                       if id(desc) in queued),
+                      key=lambda e: self._drawn_as(e[0]), reverse=True)
         with self._split_group_pass():
             for env_id, desc in live:
                 self._rebake_envelope(env_id, desc)
@@ -5859,10 +5903,12 @@ class CompositionalUnit(TemporalUnit):
             if n not in self._rt:
                 continue                # refused by name just below
             data = self._rt.items(n)
+            awaited = self._awaiting_envelopes(n)
             held[n] = tuple(
                 {k: v for k, v in data.items()
                  if k in names and not isinstance(v, (Bind, EnvelopeValue))}
-                for names in (self._rt.pfield_names, self._rt.mfield_names))
+                for names in (self._rt.pfield_names - awaited,
+                              self._rt.mfield_names))
 
         # The tree's own leaf-surface seam absorbs the new leaves into every
         # span the ex-leaf anchored, so this verb no longer heals anything
@@ -6522,8 +6568,9 @@ class CompositionalUnit(TemporalUnit):
 
         new_ids = {}
         # In the order they were drawn, which fresh ids must keep.
-        for store, env_id, desc in sorted(self._envelopes(),
-                                          key=lambda e: e[1]):
+        handles = {}
+        for store, env_id, desc in sorted(
+                self._envelopes(), key=lambda e: (self._drawn_as(e[1]), e[1])):
             copied = self._translate_envelope(desc, mapping)
             if copied is None:
                 continue
@@ -6539,7 +6586,10 @@ class CompositionalUnit(TemporalUnit):
             (other._control_envelopes if control
              else other._baked_envelopes)[new_id] = copied
             record = self._envelope_records[env_id]
+            handle = self._drawn_as(env_id)
             other._envelope_records[new_id] = {
+                'handle': (handles.setdefault(handle, new_id) if renumber
+                           else handle),
                 'pfields': record['pfields'],
                 'yields': {(n if mapping is None else mapping[n], p)
                            for n, p in record['yields']
