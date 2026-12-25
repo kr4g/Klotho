@@ -7,7 +7,8 @@ import pytest
 
 from klotho.dynatos import Envelope as Env
 from klotho.thetos import (
-    CompositionalUnit as UC, Parallel, Score, SynthDefFX as FX, dry, over, pre,
+    CompositionalUnit as UC, Parallel, Score, SynthDefFX as FX,
+    SynthDefInstrument, dry, over, pre,
 )
 from klotho.types import amplitude, cent, decibel, frequency, midi, midicent
 from klotho.utils.playback.supersonic.converters import (
@@ -271,3 +272,29 @@ def test_parallel_takes_the_mix_in_second_place():
     for mix in (0.3, Env([0, 1]), [0.2, over(Env([0, 1]), 'verse')],
                 lambda t: math.sin(t) ** 2):
         assert Parallel(FX('kl_comp'), mix).mix is not None
+
+
+# --- an instrument's own settings ----------------------------------------------
+
+@pytest.mark.parametrize('build', [
+    lambda **kw: SynthDefInstrument('x', 'kl_tri', kw),
+    lambda **kw: SynthDefInstrument.from_manifest('kl_tri', **kw),
+], ids=['by hand', 'from the manifest'])
+def test_an_instruments_own_level_in_decibels(build):
+    inst = build(amp=decibel(-6), freq=midi(69), pan=0.3)
+    u = UC(tempus='4/4', prolatio=(1,), beat='1/4', bpm=120, inst=inst)
+    s = Score()
+    s.track('t')
+    s.add(u, track='t')
+    s.new(2, 1, inst, track='t')
+    for e in convert_score_to_sc_events(s)['events']:
+        assert e['pfields']['amp'] == pytest.approx(MINUS_6)
+        assert e['pfields']['pan'] == 0.3
+    assert inst['freq'] == pytest.approx(440.0)
+
+
+def test_an_instruments_chord_of_levels_and_a_unit_that_does_not_fit():
+    inst = SynthDefInstrument('x', 'kl_tri', {'amp': (decibel(-6), 0.1)})
+    assert inst['amp'] == pytest.approx((MINUS_6, 0.1))
+    with pytest.raises(TypeError, match="'amp' of instrument 'kl_tri'"):
+        SynthDefInstrument('x', 'kl_tri', {'amp': midi(60)})

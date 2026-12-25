@@ -52,6 +52,18 @@ def _ensure_sample_name(sample):
     return sample
 
 
+def _in_engine_units(name, value, def_name):
+    """An instrument's default as the synth expects it: ``decibel(-12)`` for
+    a level is 0.251. A control whose unit Klotho does not know keeps what it
+    was given; so do the voices of a tuple, one by one."""
+    if isinstance(value, tuple):
+        return tuple(_in_engine_units(name, v, def_name) for v in value)
+    kind = setting_kind(name)
+    if kind is None:
+        return value
+    return without_unit(value, kind, f"{name!r} of instrument {def_name!r}")
+
+
 class SynthDefInstrument(Instrument):
     """A SynthDef-backed instrument.
 
@@ -77,13 +89,16 @@ class SynthDefInstrument(Instrument):
         SuperCollider SynthDef name. Defaults to ``'default'``.
     pfields : dict, optional
         Default parameter-field values. If omitted, a standard
-        amp/freq/pan/gate/out set is used.
+        amp/freq/pan/gate/out set is used. Levels and frequencies may be
+        typed units: ``decibel(-12)``, ``midi(69)``.
     """
 
     def __init__(self, name='default', defName=None, pfields=None):
         if pfields is None:
             pfields = {'amp': 0.1, 'freq': 440.0, 'pan': 0.0, 'gate': 1, 'out': 0}
         defName = 'default' if defName is None else defName
+        pfields = {k: _in_engine_units(k, v, defName)
+                   for k, v in pfields.items()}
         super().__init__(name=name, pfields=pfields)
         self._defName = defName
 

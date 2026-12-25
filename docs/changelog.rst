@@ -25,6 +25,8 @@ Unreleased
   through an effect that a unit plays. It used to stand still from the second
   note on and jump at each new one. A note in the slur that was given another
   number by hand still stands out, and the curve returns after it
+* **Fixed:** an instrument's own level or frequency can be a typed unit.
+  ``amp=decibel(-12)`` on an instrument reached the synth as a gain of -12
 * **Changed:** declaring a track a second time merges with the first
   declaration, as it already did for ``'main'``. It used to raise
   "already exists"
