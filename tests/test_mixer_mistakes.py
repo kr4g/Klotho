@@ -14,7 +14,7 @@ from klotho.types import amplitude, cent, decibel, frequency, midi, midicent
 from klotho.utils.playback.supersonic.converters import (
     convert_score_to_sc_animation_events, convert_score_to_sc_events,
 )
-from tests.desk_render import HAS_NODE, HAS_SCSYNTH, render
+from desk_render import HAS_NODE, HAS_SCSYNTH, render
 
 # 10 ** (dB / 20)
 MINUS_6, PLUS_6 = 0.5011872336272722, 1.9952623149688795

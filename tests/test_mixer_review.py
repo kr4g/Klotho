@@ -17,8 +17,8 @@ from klotho.thetos import (
 from klotho.utils.playback.supersonic.converters import (
     convert_score_to_sc_events,
 )
-from tests.desk_render import HAS_NODE, HAS_SCSYNTH, render, stream
-from tests.test_mixer_render import A, close_db, levels, note, tones  # noqa: F401
+from desk_render import HAS_NODE, HAS_SCSYNTH, render, stream
+from test_mixer_render import A, close_db, levels, note, tones  # noqa: F401
 
 heard = pytest.mark.skipif(not (HAS_NODE and HAS_SCSYNTH),
                            reason="needs scsynth and node")

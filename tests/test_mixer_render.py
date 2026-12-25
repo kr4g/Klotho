@@ -20,7 +20,7 @@ from klotho.thetos import (
 from klotho.utils.playback.supersonic.registry import (
     clear_runtime, register_compiled_file,
 )
-from tests.desk_render import HAS_NODE, HAS_SCSYNTH, RATE, render
+from desk_render import HAS_NODE, HAS_SCSYNTH, RATE, render
 
 pytestmark = pytest.mark.skipif(
     not (HAS_NODE and HAS_SCSYNTH), reason="needs scsynth and node")

@@ -11,7 +11,7 @@ from klotho.dynatos import Envelope as Env
 from klotho.thetos import (
     Parallel, Score, SynthDefFX as FX, dry, over, pre,
 )
-from tests.desk_render import HAS_NODE, stream
+from desk_render import HAS_NODE, stream
 
 pytestmark = pytest.mark.skipif(not HAS_NODE, reason="needs node")
 

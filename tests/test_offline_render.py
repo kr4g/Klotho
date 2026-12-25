@@ -19,8 +19,8 @@ from klotho.utils.playback.supersonic.converters import (
 )
 from klotho.utils.playback.supersonic.engine import serialize_control_data
 from klotho import render
-from tests.desk_render import HAS_NODE, HAS_SCSYNTH, PROBE
-from tests.test_mixer_guide import blocks, the_score
+from desk_render import HAS_NODE, HAS_SCSYNTH, PROBE
+from test_mixer_guide import blocks, the_score
 
 node = pytest.mark.skipif(not HAS_NODE, reason="needs node")
 synth = pytest.mark.skipif(not HAS_SCSYNTH, reason="needs scsynth")

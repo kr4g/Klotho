@@ -8,7 +8,7 @@ import pytest
 
 from klotho import render as render_files
 from klotho.thetos import CompositionalUnit as UC
-from tests.desk_render import HAS_NODE, HAS_SCSYNTH, render, stream
+from desk_render import HAS_NODE, HAS_SCSYNTH, render, stream
 
 GUIDE = (Path(__file__).parent.parent / 'docs' / 'mixer.rst').read_text()
 
