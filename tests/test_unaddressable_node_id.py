@@ -167,12 +167,24 @@ class TestSubscriptAndTraversalMatchTheControl:
 
     @pytest.mark.parametrize('bad', UNADDRESSABLE)
     @pytest.mark.parametrize('reader', [
-        'parent', 'successors', 'predecessors', 'neighbors',
+        'successors', 'predecessors', 'neighbors',
         'out_degree', 'in_degree',
     ])
     def test_reader_matches_the_control(self, reader, bad):
         rt = _rt()
         assert getattr(rt, reader)(bad) == getattr(rt, reader)(ABSENT)
+
+    @pytest.mark.parametrize('bad', UNADDRESSABLE)
+    def test_parent_refuses_like_the_control(self, bad):
+        # TREE-10: ``parent`` of an absent node used to return None -- the
+        # root's answer -- so it sat in the reader list above, comparing None
+        # with None. It now refuses an absent node as ``ancestors`` does, and
+        # the unaddressable id must take the same refusal as the control.
+        rt = _rt()
+        with pytest.raises(ValueError, match='not found in tree'):
+            rt.parent(ABSENT)
+        with pytest.raises(ValueError, match='not found in tree'):
+            rt.parent(bad)
 
 
 class TestNonIntegersStillRaiseTypeError:
