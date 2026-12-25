@@ -23,8 +23,7 @@ Klotho is available by name:
 
 .. code-block:: python
 
-   from klotho import CompositionalUnit
-   from klotho.thetos.instruments import SynthDefInstrument
+   from klotho.thetos import CompositionalUnit, SynthDefInstrument
    from klotho.utils.playback.player import play
 
    uc = CompositionalUnit(tempus='4/4', prolatio=(1, 1, 2), beat='1/4', bpm=96)
