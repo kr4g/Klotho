@@ -115,7 +115,7 @@ classDiagram
         +__iter__()
         +__len__()
         +__call__(data=False)
-        +__getitem__(edge) dict
+        +__getitem__(edge) MappingProxyType
     }
 
     GraphCore <|-- Graph
@@ -167,12 +167,36 @@ from klotho.topos.graphs import complete_graph
 g = complete_graph(5)          # a mutable Graph
 ```
 
-### Node-Data Access Is Read-Only
+### Payload Access Is Read-Only
 
-`graph.nodes[n]` and `graph[n]` return a `MappingProxyType` — direct
-writes like `graph.nodes[n]['key'] = value` raise `TypeError`.  All
-node-data mutation goes through the sanctioned methods
-(`set_node_data`, `update_node_data`, `replace_node_data`).
+`GraphCore`'s views hand out node and edge payloads as a
+`MappingProxyType`, so a direct write raises `TypeError`:
+
+- node data: `graph.nodes[n]`, `graph[n]`, `graph.nodes(data=True)` and
+  `graph.nodes_with_data()`;
+- edge data: `graph.edges[u, v]` and `graph.edges(data=True)`.
+
+`Lattice` has its own edge view (`LatticeEdgeView`, §4), which still
+yields plain dicts from `edges(data=True)`.
+
+All node-data mutation goes through the sanctioned methods
+(`set_node_data`, `update_node_data`, `replace_node_data`).  There is
+**no edge-data setter**: to change an edge's payload, call
+`remove_edge(u, v)` and then `add_edge(u, v, **attr)`.  (Calling
+`add_edge` on a pair that already has an edge adds a second, parallel
+edge; it does not update the first.)
+
+A proxy is not a `dict`.  Code that consumes view output should test for
+`collections.abc.Mapping`, and call `dict(...)` to get a copy it can
+change, serialise or pickle.  `Graph.from_edges` and
+`Graph.from_nodes_edges` accept view output directly.
+
+### Directed-Only Questions
+
+`descendants`, `ancestors` and `topological_sort` follow edge direction,
+so on an undirected graph they raise `TypeError`; use `neighbors()` for
+adjacency.  `to_directed()` copies every node and edge payload one
+level deep, so a later write on either graph is not seen by the other.
 
 ### Cache Invalidation
 
