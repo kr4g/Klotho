@@ -1,3 +1,5 @@
+import math
+
 from klotho.utils.ids import fast_id
 
 from klotho.tonos import Pitch
@@ -14,6 +16,7 @@ from klotho.utils.playback._converter_base import (
     DEFAULT_SPECTRUM_DURATION, DEFAULT_DRUM_FREQ,
     KNOWN_KWARGS, perc_env_pfields,
     _merge_pfields,
+    coerce_sc_pfield_value,
     coerce_sc_pfield_values,
     lower_event_ir_to_voice_events,
     scale_pitch_sequence, extract_convert_kwargs, iter_group_sequence,
@@ -1344,44 +1347,96 @@ def _build_score_control_data(control_descriptors, block_size):
     }
 
 
-def _collect_control_descriptors(uc, node_to_event_ids, id_map=None):
+def _written_by_curve(desc, onset, value):
+    """Whether *value*, on a note at *onset*, is what the envelope *desc*
+    wrote there. Another number was put there by hand."""
+    env = desc["envelope"]
+    start, end = desc["time_span"]
+    lo, hi = desc.get("curve_window") or (0.0, 1.0)
+    part = (onset - start) / (end - start) if end > start else 0.0
+    at = (lo + part * (hi - lo)) * env.total_time
+    try:
+        value = float(value)
+        # A hair to either side as well: a note often begins where the curve
+        # jumps, and rounding decides which side of the jump it was given.
+        near = [float(coerce_sc_pfield_value(
+                    env.at_time(min(max(at + d, 0.0), env.total_time))))
+                for d in (0.0, -1e-9, 1e-9)]
+    except (TypeError, ValueError):
+        return False
+    return any(math.isclose(value, x, rel_tol=1e-6, abs_tol=1e-6)
+               for x in near)
+
+
+def _collect_control_descriptors(uc, node_to_event_ids, events, id_map=None):
     """Build control-envelope descriptors for one lowered UC.
 
     Maps each envelope's ``target_nodes`` through the node→event-id map
     (optionally remapped via *id_map*, as the Score path regenerates
-    uids), computing per-target ``startTime = max(synth_start,
-    env_start)`` and deduping by uid (keeping the earliest start).
+    uids) and to the time the envelope takes hold of each synth.
     Descriptor times are absolute (same timeline as the events).
+
+    A slur, and an effect that a unit plays, is ONE synth that later notes
+    write to with ``set`` events. A plain number written to a setting takes
+    it off the envelope, so the value each note baked for an enveloped
+    setting is removed from those events. Where the synth passes a note that
+    the envelope leaves out, or that was given another number by hand, that
+    note keeps its number, and the envelope takes hold again at the next one:
+    a second descriptor of the same curve, because a descriptor holds each
+    synth once.
     """
     from collections import OrderedDict
+
+    by_uid: dict = {}
+    for event in events:
+        node = event.pop("_ownNode", None)
+        if node is not None:
+            by_uid.setdefault(event["id"], []).append((node, event))
 
     control_descriptors: list[dict] = []
     for desc in uc.resolved_control_envelopes():
         env_start, env_end = desc["time_span"]
-        target_map: "OrderedDict[str, float]" = OrderedDict()
+        covered = set(desc["target_nodes"])
+        pfields = desc["pfields"]
+        names = {pfields} if isinstance(pfields, str) else set(pfields)
+        holds: list = [OrderedDict()]       # one {uid: start} per descriptor
         for nid in desc["target_nodes"]:
-            for entry in node_to_event_ids.get(nid, []):
-                eid, synth_start = entry
+            for eid, synth_start in node_to_event_ids.get(nid, []):
                 uid = id_map.get(eid, eid) if id_map else eid
-                mapping_start = max(float(synth_start), float(env_start))
-                if uid in target_map:
-                    if mapping_start < target_map[uid]:
-                        target_map[uid] = mapping_start
-                else:
-                    target_map[uid] = mapping_start
-        if not target_map:
-            continue
-        targets = [
-            {"id": uid, "startTime": start} for uid, start in target_map.items()
-        ]
-        control_descriptors.append({
-            "envelope": desc["envelope"],
-            "pfields": desc["pfields"],
-            "start": env_start,
-            "duration": env_end - env_start,
-            "targets": targets,
-            "curve_window": desc.get("curve_window") or (0.0, 1.0),
-        })
+                if uid in holds[0]:
+                    continue
+                holds[0][uid] = max(float(synth_start), float(env_start))
+                turn, inside = 0, False
+                for node, event in by_uid.get(uid, ()):
+                    baked = (names & set(event["pfields"])
+                             if event["type"] == "set" else ())
+                    if node not in covered or not all(
+                            _written_by_curve(desc, uc.nodes[node].start,
+                                              event["pfields"][k])
+                            for k in baked):
+                        inside = False
+                        continue
+                    if not inside:
+                        if turn == len(holds):
+                            holds.append(OrderedDict())
+                        holds[turn][uid] = max(float(event["start"]),
+                                               float(env_start))
+                        turn, inside = turn + 1, True
+                    if baked:
+                        event["pfields"] = {
+                            k: v for k, v in event["pfields"].items()
+                            if k not in names}
+        for targets in holds:
+            if targets:
+                control_descriptors.append({
+                    "envelope": desc["envelope"],
+                    "pfields": pfields,
+                    "start": env_start,
+                    "duration": env_end - env_start,
+                    "targets": [{"id": uid, "startTime": start}
+                                for uid, start in targets.items()],
+                    "curve_window": desc.get("curve_window") or (0.0, 1.0),
+                })
     return control_descriptors
 
 
@@ -1447,7 +1502,7 @@ def _lower_score_uc(uc, track_override, animation=False):
             events.append(event)
 
     control_descriptors = _collect_control_descriptors(
-        uc, node_to_event_ids, id_map=id_map
+        uc, node_to_event_ids, events, id_map=id_map
     )
 
     return events, control_descriptors
@@ -2032,7 +2087,8 @@ def _compositional_unit_payload_parts(obj, extra_pfields=None, animation=False,
         return_node_map=True,
     )
     _refuse_bare_speaker(events)
-    descriptors = _collect_control_descriptors(obj, node_to_event_ids)
+    descriptors = _collect_control_descriptors(
+        obj, node_to_event_ids, events)
     return events, descriptors
 
 

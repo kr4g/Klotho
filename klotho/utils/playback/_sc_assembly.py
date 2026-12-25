@@ -419,6 +419,14 @@ def lower_compositional_ir_to_sc_assembly(
             uid_first_start[uid] = synth_start
         node_to_event_ids.setdefault(node_id, []).append((uid, uid_first_start[uid]))
 
+    def _own(sc_event, node_id):
+        """Note which leaf wrote this very event. The node map cannot say
+        it: a slur's notes share one uid there. Only for the caller that
+        asked for the map, which takes the mark off again."""
+        if return_node_map:
+            sc_event["_ownNode"] = node_id
+        return sc_event
+
     def _track_event(uid):
         last_event_index_by_uid[uid] = len(events) - 1
 
@@ -528,7 +536,8 @@ def lower_compositional_ir_to_sc_assembly(
                     "start": voice_start,
                     "pfields": merged_pfields,
                 }
-                events.append(_attach_poly_meta(set_event, voice_event))
+                events.append(_own(_attach_poly_meta(set_event, voice_event),
+                                   event.node_id))
                 _record(event.node_id, instrument.uid, 0.0)
             continue
 
@@ -695,7 +704,8 @@ def lower_compositional_ir_to_sc_assembly(
                 slur_uid_defnames[slur_uid] = voice_def_name
                 if timeline_tag:
                     new_event["_timelinePfields"] = timeline_tag
-                events.append(_attach_poly_meta(new_event, voice_event))
+                events.append(_own(_attach_poly_meta(new_event, voice_event),
+                                   event.node_id))
                 _track_event(slur_uid)
                 while len(active_uids) <= voice_index:
                     active_uids.append(None)
@@ -737,7 +747,8 @@ def lower_compositional_ir_to_sc_assembly(
                         set_event["speaker"] = head_speaker
                     if timeline_tag:
                         set_event["_timelinePfields"] = timeline_tag
-                    events.append(_attach_poly_meta(set_event, voice_event))
+                    events.append(_own(_attach_poly_meta(set_event, voice_event),
+                                       event.node_id))
                     _track_event(target_uid)
                     _record(event.node_id, target_uid, voice_start)
                 else:
@@ -760,7 +771,8 @@ def lower_compositional_ir_to_sc_assembly(
                         slur_uid_groups[slur_uid] = group
                     if timeline_tag:
                         new_event["_timelinePfields"] = timeline_tag
-                    events.append(_attach_poly_meta(new_event, voice_event))
+                    events.append(_own(_attach_poly_meta(new_event, voice_event),
+                                       event.node_id))
                     _track_event(slur_uid)
                     while len(active_uids) <= voice_index:
                         active_uids.append(None)
@@ -785,7 +797,8 @@ def lower_compositional_ir_to_sc_assembly(
                 new_event["speaker"] = speaker
             if timeline_tag:
                 new_event["_timelinePfields"] = timeline_tag
-            events.append(_attach_poly_meta(new_event, voice_event))
+            events.append(_own(_attach_poly_meta(new_event, voice_event),
+                               event.node_id))
             _track_event(uid)
             _record(event.node_id, uid, voice_start)
 
