@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from typing import Union, Optional, Any, Literal, NamedTuple
 from fractions import Fraction
 from dataclasses import dataclass, field
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import copy
 import functools
 import inspect
@@ -3083,6 +3083,7 @@ class CompositionalUnit(TemporalUnit):
             # so, while ``_same_overlay_instrument`` already answered False
             # for the pair.
             self._resplit_overlays_at_instrument_changes()
+            self._report_missing_controls(set())
 
     def _bake_envelope(self, span, envelope, pfields_list, endpoint,
                        curve_window, env_id, only=None):
@@ -3424,12 +3425,16 @@ class CompositionalUnit(TemporalUnit):
             if not shared_pf:
                 continue
             existing_leaves = self._resolved_envelope_leaf_set(env_id, desc)
-            # A note cleared or written over since is free to be drawn on.
+            # A note cleared or written over since is free to be drawn on,
+            # unless a slur holds it on one synth with notes that are not:
+            # two signals would then drive the same control of that synth.
             rx = self._rt._rx
+            slurred = {n: spec['leaf_nodes'] for spec in self._slur_specs.values()
+                       for n in spec['leaf_nodes']}
             shared_leaves = {
                 n for n in new_leaf_set.intersection(existing_leaves)
-                if any(self._wrote(env_id, rx.get_node_data(n).get(p))
-                       for p in shared_pf)}
+                if any(self._wrote(env_id, rx.get_node_data(m).get(p))
+                       for m in slurred.get(n, (n,)) for p in shared_pf)}
             if shared_leaves:
                 raise ValueError(
                     "Overlapping control envelopes on the same pfield "
@@ -3712,7 +3717,14 @@ class CompositionalUnit(TemporalUnit):
             self._bake_envelope(span, desc["envelope"], desc["pfields"],
                                 desc["endpoint"], desc.get("curve_window"),
                                 env_id, owned)
-        record['cover'] = self._with_ancestors(self._governed_leaves(desc))
+        # A rest is not written, but whose its value is gets settled now: one
+        # that came with a group moved in is the group's own.
+        under = self._governed_leaves(desc)
+        for leaf in under:
+            if rx.get_node_data(leaf).get('proportion', 1) < 0:
+                for pfield in desc["pfields"]:
+                    self._envelope_takes(env_id, leaf, pfield)
+        record['cover'] = self._with_ancestors(under)
         desc["baked_leaves"] = tuple(governed)
         desc["baked_timing"] = self._control_envelope_timing(
             span, group_span, desc["endpoint"])
@@ -3955,27 +3967,42 @@ class CompositionalUnit(TemporalUnit):
             return                      # its flush reports
         rx = self._rt._rx
         if touched is not None:
-            touched = {n for n in touched if n in self._rt}
+            # Notes that left a slur sound on their own Kit member again.
+            touched = {n for n in touched | self._left_a_slur
+                       if n in self._rt and not self._rt.out_degree(n)}
             for spec in self._slur_specs.values():
                 if not spec['leaf_set'].isdisjoint(touched):
                     touched.update(spec['leaf_nodes'])
             # in the order they sound, for the message
             touched = sorted(touched, key=self._rt.leaf_index_map.get)
 
+        self._left_a_slur = set()
+
         told, found = {}, {}
         for env_id, desc in self._control_envelopes.items():
             record = self._envelope_records[env_id]
-            before = record.get('lacks') or {}
+
+            def owned(leaves, pfield):
+                return [n for n in leaves if n in self._rt and self._wrote(
+                    env_id, rx.get_node_data(n).get(pfield))]
+
+            # What was written over since has been put right.
+            before = {(p, name): leaves
+                      for (p, name), was in record['lacks'].items()
+                      if (leaves := frozenset(owned(was, p)))}
             gesture = desc.get('split_group')
             gesture = ('one', env_id) if gesture is None else gesture
             told.setdefault(gesture, set()).update(before)
             if touched is None:
                 targets, kept = self._envelope_targets(env_id, desc), {}
             else:
-                targets = {p: [n for n in touched if self._wrote(
-                    env_id, rx.get_node_data(n).get(p))] for p in desc["pfields"]}
-                if not before and not any(targets.values()):
-                    continue
+                targets = {p: owned(touched, p) for p in desc["pfields"]}
+                if any(targets.values()):
+                    # A silent note, and one the envelope let go of, keep the
+                    # value it wrote and do not follow it.
+                    under = self._resolved_envelope_leaf_set(env_id, desc)
+                    targets = {p: [n for n in leaves if n in under]
+                               for p, leaves in targets.items()}
                 kept = {k: v.difference(touched) for k, v in before.items()}
             missing = self._missing_controls(targets)
             for key, leaves in missing.items():
@@ -4002,18 +4029,25 @@ class CompositionalUnit(TemporalUnit):
 
     @contextmanager
     def _control_reports_held(self):
-        """Report once, on the finished edit, for a verb made of several.
-        If the verb raises, its error is the news."""
+        """Report once, on the finished edit, for a verb made of several."""
         outermost = not getattr(self, '_control_report_holds', 0)
         if outermost:
             self._control_report_pending = set()
         self._control_report_holds = getattr(self, '_control_report_holds', 0) + 1
+
+        def report():
+            self._control_report_holds -= 1
+            if outermost and self._control_report_pending != set():
+                self._report_missing_controls(self._control_report_pending)
         try:
             yield
-        finally:
-            self._control_report_holds -= 1
-        if outermost and self._control_report_pending != set():
-            self._report_missing_controls(self._control_report_pending)
+        except BaseException:
+            # What was written before the error stands, so it is told of too,
+            # but never in place of the error.
+            with suppress(RuntimeWarning):
+                report()
+            raise
+        report()
 
     def _record_control_envelope(self, selected, envelope, pfields_list, endpoint):
         self._ensure_timing_cache()
@@ -4042,11 +4076,11 @@ class CompositionalUnit(TemporalUnit):
         if len(runs) > 1:
             split_group = self._next_envelope_split_group
             self._next_envelope_split_group += 1
-        # Cut at once into parts, it lets go of its rests: theirs is what it was.
-        self._draw_over_envelopes(
-            pfields_list, selected if len(runs) == 1 else sounding)
+        self._draw_over_envelopes(pfields_list, selected)
+        parts = self._with_their_rests(selected, runs)
         env_ids = []
-        for run, window in zip(runs, self._curve_windows(runs, endpoint)):
+        for run, part, window in zip(
+                runs, parts, self._curve_windows(runs, endpoint)):
             env_id = self._next_envelope_id
             self._next_envelope_id += 1
             self._bake_envelope(run, envelope, pfields_list, endpoint,
@@ -4056,14 +4090,12 @@ class CompositionalUnit(TemporalUnit):
                 k: frozenset(v) for k, v in self._missing_controls(
                     dict.fromkeys(pfields_list, run)).items()}
             self._envelope_records[env_id] = record
-            run_set = set(run)
             self._control_envelopes[env_id] = {
                 "envelope": envelope,
                 "pfields": list(pfields_list),
                 "endpoint": endpoint,
                 "anchor_node": anchor_node,
-                "leaf_subset": (leaf_subset if len(runs) == 1
-                                else tuple(n for n in selected if n in run_set)),
+                "leaf_subset": leaf_subset if len(runs) == 1 else part,
                 # what the baked values were computed against. A structural
                 # edit rebakes ONLY when this no longer matches -- see
                 # ``_queue_envelope_rebakes``.
@@ -4088,6 +4120,18 @@ class CompositionalUnit(TemporalUnit):
         if not env_ids:
             return None
         return env_ids[0] if len(env_ids) == 1 else env_ids
+
+    @staticmethod
+    def _with_their_rests(leaves, runs):
+        """*runs* of sounding notes, each with the rests that follow it (and
+        the first with those before it), so that a rest woken later is still
+        under the envelope, whatever part it was cut into."""
+        run_of = {n: i for i, run in enumerate(runs) for n in run}
+        parts, current = [[] for _ in runs], 0
+        for n in leaves:
+            current = run_of.get(n, current)
+            parts[current].append(n)
+        return [tuple(part) for part in parts]
 
     def _curve_windows(self, runs, endpoint):
         """The slice of the whole curve each run carries, in normalised time.
@@ -4212,7 +4256,13 @@ class CompositionalUnit(TemporalUnit):
             is passed over.
         """
         many = isinstance(env_id, (list, tuple, set, frozenset))
-        handles = [h for h in (env_id if many else [env_id]) if h is not None]
+        handles, left = [], [env_id]
+        while left:                 # per_node lists hold the lists of split ones
+            one = left.pop()
+            if isinstance(one, (list, tuple, set, frozenset)):
+                left.extend(one)
+            elif one is not None or not many:
+                handles.append(one)
         parts = {h: self._envelope_parts(h) for h in handles}
         spent = self._overdrawn_envelopes.intersection(handles)
         # In a list, a part that an edit has since taken away is no error; a
@@ -4556,7 +4606,27 @@ class CompositionalUnit(TemporalUnit):
             for reserved_set in reserved_sets:
                 if proposed_set.intersection(reserved_set):
                     raise ValueError("Slurs cannot overlap within requested per-node applications")
+        self._refuse_envelopes_in_turns(selected)
         return proposed_set, proposed_range
+
+    def _refuse_envelopes_in_turns(self, selected):
+        """A slur is one held synth, and a control of it follows one signal
+        at a time: a second envelope may take over, but not in the middle."""
+        reach = {}
+        for env_id, desc in self._control_envelopes.items():
+            for pfield in desc["pfields"]:
+                at = [i for i, n in enumerate(selected) if self._wrote(
+                    env_id, self._rt._rx.get_node_data(n).get(pfield))]
+                if not at:
+                    continue
+                for first, last in reach.setdefault(pfield, []):
+                    if at[0] <= last and first <= at[-1]:
+                        raise ValueError(
+                            f"two control envelopes on {pfield!r} take turns "
+                            "under this slur, and a slur is one held note that "
+                            "can follow only one of them. Remove one of the "
+                            "envelopes, or slur the notes of each apart.")
+                reach[pfield].append((at[0], at[-1]))
 
     def _register_slur(self, selected):
         proposed_set, proposed_range = self._validate_slur_selection(selected)
@@ -4770,6 +4840,9 @@ class CompositionalUnit(TemporalUnit):
                 'leaf_set': set(segment),
                 'index_range': tuple(self._selection_index_range(segment)),
             }
+        if self._control_envelopes:
+            self._left_a_slur = (self._left_a_slur
+                                 | self._slur_specs[slur_id]['leaf_set'])
         del self._slur_specs[slur_id]
         self._slur_specs.update(rebuilt)
         self._next_slur_id = next_id
@@ -4850,14 +4923,15 @@ class CompositionalUnit(TemporalUnit):
         del self._control_envelopes[env_id]
         record = self._envelope_records.pop(env_id)
         new_ids = []
-        for run, (inner_start, inner_end) in zip(
-                runs, self._curve_windows(runs, desc["endpoint"])):
+        parts = self._with_their_rests(self._governed_leaves(desc), runs)
+        for run, part, (inner_start, inner_end) in zip(
+                runs, parts, self._curve_windows(runs, desc["endpoint"])):
             new_id = env_id if run is runs[0] else self._next_envelope_id
             if run is not runs[0]:
                 self._next_envelope_id += 1
             self._control_envelopes[new_id] = {
                 **desc,
-                "leaf_subset": tuple(run),
+                "leaf_subset": part,
                 "baked_leaves": tuple(run),
                 # filled in below, once every sibling is registered
                 "baked_timing": None,
@@ -4869,7 +4943,7 @@ class CompositionalUnit(TemporalUnit):
             self._envelope_records[new_id] = {
                 **record, 'yields': set(record['yields']),
                 'lacks': {k: v.intersection(run)
-                          for k, v in (record.get('lacks') or {}).items()
+                          for k, v in record['lacks'].items()
                           if not v.isdisjoint(run)},
                 'cover': record['cover'] | self._with_ancestors(run),
                 'handle': record.get('handle', env_id)}
@@ -5064,6 +5138,9 @@ class CompositionalUnit(TemporalUnit):
         self._mirror_bind_targets = None
         if getattr(self._rt, '_announcing_leaf_surface', False):
             self._report_missing_controls()
+
+    #: Members of slurs cut since the last report on missing controls.
+    _left_a_slur = frozenset()
 
     #: For a unit saved before this was kept: every note counts as new.
     _surface_before = (frozenset(), {})
@@ -5524,10 +5601,13 @@ class CompositionalUnit(TemporalUnit):
                             if n in mapping}
         record['cover'] = {mapping[n] for n in record['cover']
                            if n in mapping}
-        record['edges'] = frozenset(
-            leaf for n in record['edges'] if n in mapping
-            for leaf in (self._rt.subtree_leaves(mapping[n])
-                         if self._rt.out_degree(mapping[n]) else (mapping[n],)))
+        def grown(nodes):
+            return frozenset(
+                leaf for n in nodes if n in mapping
+                for leaf in (self._rt.subtree_leaves(mapping[n])
+                             if self._rt.out_degree(mapping[n]) else (mapping[n],)))
+        record['edges'] = grown(record['edges'])
+        record['lacks'] = {k: grown(v) for k, v in record['lacks'].items()}
 
     def _remap_control_envelopes(self, mapping):
         """Follow every envelope, of either mode, through a structural edit.
@@ -6277,6 +6357,7 @@ class CompositionalUnit(TemporalUnit):
         self._rt.clear_fields(node)
         if node is not None:
             self._drop_cleared_envelopes(touched)
+            self._report_missing_controls(set())
     
     def _drop_cleared_envelopes(self, touched):
         """Forget the control envelopes a clearing left without a note.
@@ -6597,7 +6678,7 @@ class CompositionalUnit(TemporalUnit):
                 'cover': set(moved(record['cover'])),
                 'edges': frozenset(moved(record['edges'])),
                 'lacks': {k: frozenset(moved(v))
-                          for k, v in (record.get('lacks') or {}).items()},
+                          for k, v in record['lacks'].items()},
             }
         if mapping is not None:
             other._sign_envelope_values(other._rt.nodes, new_ids,

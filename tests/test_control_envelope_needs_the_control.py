@@ -414,3 +414,46 @@ def test_a_member_drawn_for_a_selector_since_replaced_is_not_used(quiet):
 def test_the_length_of_a_note_is_the_engines_own_field(quiet):
     uc = _uc(inst='kl_sqr')
     uc.apply_envelope(LINE, 'duration', node=uc._rt.root, control=True)
+
+
+def test_a_silent_note_is_not_reported(quiet):
+    uc = _drawn()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        uc.make_rest(_leaves(uc)[1])
+    uc.set_instrument(_leaves(uc)[1], 'kl_sine')
+
+
+@pytest.mark.parametrize('cut', [
+    lambda uc: uc.set_instrument(_leaves(uc)[1], 'kl_sqr'),
+    lambda uc: uc.clear_parameters(_leaves(uc)[0]),
+    lambda uc: uc.set_mfields(_leaves(uc)[0], group='elsewhere')],
+    ids=['instrument', 'clearing', 'track'])
+def test_notes_cut_out_of_a_slur_are_judged_by_their_own_member(cut):
+    uc = _uc(inst=_kit())
+    _kits_by_note(uc, 'sqr', 'saw', 'saw', 'saw')
+    uc.apply_slur(node=uc._rt.root)
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    with pytest.warns(RuntimeWarning) as caught:
+        cut(uc)
+    assert len(_said(caught)) == 1 and str(_leaves(uc)[3]) in _said(caught)[0]
+
+
+def test_a_gap_put_right_by_hand_is_told_of_afresh():
+    uc = _drawn()
+    with pytest.warns(RuntimeWarning):
+        uc.set_instrument(_leaves(uc)[0], 'kl_sine')
+    uc.set_pfields(_leaves(uc)[0], width=.3)
+    with pytest.warns(RuntimeWarning, match="'kl_sine' has no control 'width'"):
+        uc.set_instrument(_leaves(uc)[2], 'kl_sine')
+
+
+def test_set_that_fails_half_way_still_reports_what_it_did():
+    uc = _drawn()
+    with pytest.warns(RuntimeWarning, match="'kl_sine' has no control 'width'"):
+        with pytest.raises(ZeroDivisionError):
+            uc.set(_leaves(uc)[0], inst='kl_sine', amp=lambda: 1 / 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        with pytest.raises(ZeroDivisionError):
+            uc.set(_leaves(uc)[1], inst='kl_saw', amp=lambda: 1 / 0)

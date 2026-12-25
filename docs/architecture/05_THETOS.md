@@ -687,6 +687,11 @@ instrument, and is dropped with a warning when an edit destroys the group it
 was drawn on or silences all of its notes.  One written into the notes stays
 a single curve through all of that, and silencing a note does not bend it.
 
+A control envelope needs its control on every instrument under it.  Drawn
+across instruments of which one lacks it, it is refused; on a single
+instrument that lacks it, or when a later edit brings one in, a
+`RuntimeWarning` names the notes that do not follow.
+
 ### Slur Marking
 
 ```python
