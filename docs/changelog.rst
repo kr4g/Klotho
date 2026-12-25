@@ -14,6 +14,8 @@ Unreleased
 * Playing or writing a ``Score`` warns about declared tracks with no notes that
   nothing else uses, and ``Score.track`` warns about an effect or an effect
   setting Klotho does not know, naming the closest one
+* ``Score.write`` warns when a score uses mixer settings that the ``Klotho-SC``
+  player does not play, and names the tracks
 * ``klotho.render(obj, 'piece.wav', stems=True)`` writes the mix and one file
   for each track without a browser, through a local ``scsynth``
 * **Changed:** control envelopes longer than 15.4 seconds inside one unit move

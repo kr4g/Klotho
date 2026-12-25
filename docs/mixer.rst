@@ -207,7 +207,8 @@ Good to know
 * **Files without the browser.** ``render(score, 'piece.wav', stems=True)`` (``from klotho import render``) writes the mix
   and the stems in one go. It needs SuperCollider on the computer.
 * **Speaker arrays.** A track declared with ``speakers=`` does not take these settings yet.
-* **Outside the browser.** ``Score.write`` stores the mixer settings in the file (``meta.mixer``); a player that does
-  not know them plays the notes without them.
+* **The SuperCollider player.** ``Score.write`` stores all of this in the file, but the ``Klotho-SC`` player does not
+  read the mixer settings: gains, pans, mutes, sends, groups and their curves are left out, and a track with ``Parallel``
+  is silent there. ``Score.write`` warns and names the tracks. For the whole mix, use ``render``.
 * **Your own effects.** Any stereo effect SynthDef with ``inBus`` and ``outBus`` works. Give it a ``keyBus`` control and
   it can listen to another track through ``key=``.

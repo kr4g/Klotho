@@ -307,6 +307,53 @@ def needed_defs(meta, control_data=None):
     return names
 
 
+def lost_in_other_players(meta, descriptors):
+    """What a player that reads ``Score.write`` files but not the desk gets
+    wrong, as sentences; empty when it plays the whole score.
+
+    The file holds everything. The SuperCollider player (Klotho-SC) reads
+    tracks, plain insert chains and control envelopes, and passes over the
+    rest without a word.
+    """
+    meta = meta or {}
+    lost = []
+
+    def names(found):
+        return ', '.join(repr(n) for n in found)
+
+    mixer = meta.get("mixer") or {}
+    if mixer.get("strips"):
+        lost.append(f"the levels, places, mutes, sends and groups set on "
+                    f"{names(mixer['strips'])} are left out")
+    if mixer.get("keys"):
+        listening = {k["fx"] for k in mixer["keys"]}
+        lost.append("the effects that listen to another track do not hear it, "
+                    "on " + names(
+                        n for n, chain in (meta.get("inserts") or {}).items()
+                        if listening & set(_chain_uids(chain))))
+    beside = [n for n, chain in (meta.get("inserts") or {}).items()
+              if any("parallel" in spec for spec in chain)]
+    if beside:
+        lost.append(f"tracks with Parallel effects are silent: "
+                    f"{names(beside)}")
+    if any(d.get("smooth") for d in descriptors or ()):
+        lost.append("curves on tracks and effects stand still")
+    if len({d["numFrames"] for d in descriptors or () if "numFrames" in d}) > 1:
+        # It takes all tables for equally long, so it reads across them.
+        lost.append("curves of different table lengths are read from the "
+                    "wrong place, or the file is refused")
+    return lost
+
+
+def _chain_uids(chain):
+    for spec in chain:
+        if "parallel" in spec:
+            for branch in spec["branches"]:
+                yield from _chain_uids(branch["chain"])
+        else:
+            yield spec.get("uid")
+
+
 # ---------------------------------------------------------------------------
 # Curves
 # ---------------------------------------------------------------------------
