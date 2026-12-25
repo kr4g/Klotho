@@ -1426,6 +1426,8 @@ def _collect_control_descriptors(uc, node_to_event_ids, events, id_map=None):
                         event["pfields"] = {
                             k: v for k, v in event["pfields"].items()
                             if k not in names}
+                if uid in by_uid and not turn:
+                    del holds[0][uid]       # nothing here is the curve's
         for targets in holds:
             if targets:
                 control_descriptors.append({

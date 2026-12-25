@@ -162,3 +162,16 @@ def test_the_curves_own_numbers_are_known_on_any_shape(env):
     u.apply_envelope(env, 'ampL', leaves, control=True)
     events = convert_score_to_sc_events(on_track(u))['events']
     assert not any('ampL' in e['pfields'] for e in events[1:])
+
+
+@pytest.mark.parametrize('by_hand', [[1], [1, 2]], ids=['first', 'all'])
+def test_a_curve_does_not_take_over_notes_written_by_hand(by_hand):
+    u, leaves = four()
+    u.apply_envelope(Env([0, .1]), 'ampL', leaves[1:3], control=True)
+    u.set_pfields([leaves[i] for i in by_hand], ampL=.09)
+    p = convert_score_to_sc_events(on_track(u))
+    starts = [t['startTime'] for d in p['control_data']['descriptors']
+              for t in d['targets']]
+    assert starts == ([1.0] if by_hand == [1] else [])
+    written = [e['start'] for e in p['events'] if 'ampL' in e['pfields']]
+    assert [.5 * i for i in by_hand] == [t for t in written if .5 <= t < 1.5]
