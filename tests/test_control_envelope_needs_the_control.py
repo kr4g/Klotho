@@ -267,3 +267,150 @@ def test_an_envelope_with_no_note_left_is_gone(how):
     with pytest.warns(RuntimeWarning, match='none of its notes'):
         how(uc, group)
     assert uc._control_envelopes == {}
+
+
+# --- what a first review found -------------------------------------------
+
+def _kits_by_note(uc, *members):
+    for n, member in zip(_leaves(uc), members):
+        uc.set_pfields(n, voice=member)
+
+
+def test_a_slur_over_kit_members_sounds_on_its_first(quiet):
+    """One synth is held from the first note, so only that member counts."""
+    uc = _uc(inst=_kit())
+    _kits_by_note(uc, 'sqr', 'saw', 'saw', 'saw')
+    uc.apply_slur(node=uc._rt.root)
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    assert _amps(uc, 'width') == [0, .25, .5, .75]
+
+
+def test_a_slur_that_begins_on_the_member_without_it_is_reported():
+    uc = _uc(inst=_kit())
+    _kits_by_note(uc, 'sqr', 'sqr', 'sqr', 'sqr')
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    uc.apply_slur(node=uc._rt.root)
+    with pytest.warns(RuntimeWarning) as caught:
+        uc.set_pfields(_leaves(uc)[0], voice='saw')
+    one, two, three, four = _leaves(uc)
+    assert [m.split('(')[1].split(')')[0] for m in _said(caught)] == [
+        f'notes {one}, {two}, {three}, {four}']
+
+
+@pytest.mark.parametrize('fields', [dict(inst=_kit(), voice='sqr'),
+                                    dict(inst='kl_saw', width=.3)])
+def test_set_is_judged_when_it_is_finished(fields, quiet):
+    kit = fields['inst']
+    if not isinstance(kit, str):                     # a Kit that plays saw unless told
+        saw, sqr = (SynthDefInstrument.from_manifest(d) for d in ('kl_saw', 'kl_sqr'))
+        fields = {**fields, 'inst': SynthDefKit({'saw': saw, 'sqr': sqr}, selector='voice')}
+    uc = _drawn()
+    uc.set(_leaves(uc)[1], **fields)
+
+
+def test_a_member_chosen_above_the_notes_that_hold_the_kit():
+    uc = _uc()
+    for n in _leaves(uc):
+        uc.set_instrument(n, _kit())
+    uc.set_pfields(uc._rt.root, voice='sqr')
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    with pytest.warns(RuntimeWarning, match="'kl_saw' has no control 'width'"):
+        uc.set_pfields(uc._rt.root, voice='saw')
+
+
+@pytest.mark.parametrize('edit', [
+    lambda uc: uc.set_instrument(_leaves(uc)[1], 'kl_saw'),
+    lambda uc: uc.graft_subtree(_leaves(uc)[1], _donor()),
+    lambda uc: uc.set(_leaves(uc)[1], inst='kl_saw'),
+], ids=['set_instrument', 'graft', 'set'])
+def test_the_warning_points_at_the_composers_line(edit):
+    uc = _drawn()
+    with pytest.warns(RuntimeWarning) as caught:
+        edit(uc)
+    assert {w.filename for w in caught} == {__file__}
+
+
+def test_drawing_warns_at_the_composers_line():
+    with pytest.warns(RuntimeWarning) as caught:
+        _uc(inst='kl_sine').leaves.apply_envelope(LINE, 'width', control=True)
+    assert {w.filename for w in caught} == {__file__}
+
+
+@pytest.mark.parametrize('whole', [True, False])
+def test_cleared_notes_can_be_drawn_on_again(whole, quiet):
+    uc = _uc((1,) * 5, inst='kl_sine')
+    notes = _leaves(uc)
+    uc.apply_envelope(LINE, 'amp', control=True,
+                      node=uc._rt.root if whole else notes[:4])
+    for n in notes[2:4]:
+        uc.clear_parameters(n)
+    uc.apply_envelope(Envelope([1, 0], times=[1]), 'amp', node=notes[2:4], control=True)
+    step = 5 if whole else 4
+    assert _amps(uc)[:4] == pytest.approx([0, 1 / step, 1, .5], abs=1e-6)
+    with pytest.raises(ValueError, match='Overlapping'):
+        uc.apply_envelope(LINE, 'amp', node=notes[1:3], control=True)
+
+
+def test_one_call_gives_one_warning_and_a_loop_does_not_repeat_it():
+    uc = _uc((1,) * 8, inst='kl_sqr')
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    with pytest.warns(RuntimeWarning) as caught:
+        uc.set_instrument(_leaves(uc)[::2], 'kl_saw')
+        for n in _leaves(uc):
+            uc.set_instrument(n, 'kl_saw')
+    assert len(_said(caught)) == 1
+
+
+def test_a_long_passage_is_not_listed_note_by_note():
+    uc = _uc((1,) * 60, inst='kl_sqr')
+    with pytest.warns(RuntimeWarning, match=r'and 54 more\)'):
+        uc.apply_envelope(LINE, 'widht', node=uc._rt.root, control=True)
+
+
+def test_two_bindings_of_one_synthdef_are_one_instrument():
+    uc = _uc()                                       # unbound: the default, kl_tri
+    uc.set_instrument(_leaves(uc)[0], 'kl_tri')
+    with pytest.warns(RuntimeWarning, match="'kl_tri' has no control 'width'"):
+        uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+
+
+def test_an_overlap_is_refused_before_anything_is_said(quiet):
+    uc = _uc(inst='kl_sqr')
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    uc._rt._param_layer._node_instruments[uc._rt.root] = 'kl_saw'
+    with pytest.raises(ValueError, match='Overlapping'):
+        uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+
+
+def test_a_copy_does_not_say_it_again():
+    uc = _uc(((2, (1, 1)), 1, 1), inst='kl_sine')
+    with pytest.warns(RuntimeWarning):
+        uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+    twin = uc.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        twin.subdivide(_leaves(twin)[0], (1, 1))
+
+
+def test_a_family_name_is_followed_to_the_members_it_rotates_through():
+    saw, sqr = (SynthDefInstrument.from_manifest(d) for d in ('kl_saw', 'kl_sqr'))
+    kit = SynthDefKit({'sqr': sqr, 'saw': saw}, selector='voice',
+                      families={'mixed': ['sqr', 'saw']})
+    uc = _uc(inst=kit)
+    uc.set_pfields(uc._rt.root, voice='mixed')
+    second, fourth = _leaves(uc)[1], _leaves(uc)[3]
+    with pytest.raises(ValueError, match=rf"\(notes {second}, {fourth}\)"):
+        uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+
+
+def test_a_member_drawn_for_a_selector_since_replaced_is_not_used(quiet):
+    uc = _uc(inst=_kit())
+    uc.set_pfields(uc._rt.root, voice=Bind(lambda: 'saw'))
+    [uc.get_pfield(n, 'voice') for n in _leaves(uc)]
+    uc._rt.set_pfields(uc._rt.root, voice=Bind(lambda: 'sqr'))
+    uc.apply_envelope(LINE, 'width', node=uc._rt.root, control=True)
+
+
+def test_the_length_of_a_note_is_the_engines_own_field(quiet):
+    uc = _uc(inst='kl_sqr')
+    uc.apply_envelope(LINE, 'duration', node=uc._rt.root, control=True)
