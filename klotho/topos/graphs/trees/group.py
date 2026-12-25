@@ -232,13 +232,12 @@ class Group(tuple):
     G : tuple
         A two-element tuple ``(D, S)`` where *D* is a numeric duration and
         *S* is a subdivision value or nested tuple of subdivisions. A tuple
-        inside *S* is itself such a pair. Elements after the second are
-        ignored.
+        inside *S* is itself such a pair.
 
     Raises
     ------
     ValueError
-        If *G*, or a tuple inside *S*, has fewer than two elements.
+        If *G*, or a tuple inside *S*, does not have exactly two elements.
 
     Examples
     --------
@@ -256,6 +255,12 @@ class Group(tuple):
                 f"such as (4, (1, 2, 1)); got {G!r} with {len(G)} "
                 f"element{'' if len(G) == 1 else 's'}. A leaf is a plain "
                 f"number, not a tuple."
+            )
+        if isinstance(G, (tuple, list)) and len(G) > 2:
+            raise ValueError(
+                f"a Group is a (D, S) pair, a duration and its subdivisions; "
+                f"got {G!r} with {len(G)} elements. Everything the duration is "
+                f"divided into goes in one tuple: ({G[0]!r}, (...))."
             )
         if isinstance(G, tuple):
             D = G[0]

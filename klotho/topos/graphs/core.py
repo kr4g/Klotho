@@ -548,6 +548,11 @@ class GraphCore:
         """Create a deep copy of this graph."""
         return copy.deepcopy(self)
 
+    def __copy__(self):
+        """``copy.copy(graph)`` is :meth:`copy`. Python's own shallow copy
+        would share the nodes, and an edit of the one would edit the other."""
+        return self.copy()
+
     def is_directed(self):
         """Return True if graph is directed, False otherwise."""
         return isinstance(self._rx, rx.PyDiGraph)
@@ -568,8 +573,10 @@ class GraphCore:
         for node, attrs in self.nodes(data=True):
             nx_graph.add_node(node, **attrs)
 
-        for u, v, attrs in self.edges(data=True):
-            nx_graph.add_edge(u, v, **attrs)
+        # By id, as the nodes above: a Lattice's own ``edges`` view names its
+        # nodes by coordinate, which made every node a second time.
+        for u, v, attrs in self._rx.weighted_edge_list():
+            nx_graph.add_edge(u, v, **(attrs or {}))
 
         return nx_graph
 
